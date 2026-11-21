@@ -459,7 +459,7 @@ export class MetadataService {
     const asGiven = !!opts?.asGiven;
     // Throws NotFoundError when nothing can resolve the name.
     const { data, source, v2Consulted } = await this.lookupDomain(name, asGiven);
-    return this.statusFromSource(source, network, name, data, v2Consulted, opts?.strict, asGiven);
+    return this.statusFromSource(source, network, name, data, v2Consulted, opts);
   }
 
   // A name's domain record through the fallback tiers: by name, or for a
@@ -666,8 +666,7 @@ export class MetadataService {
     name: string,
     data: { isMigrated?: boolean; owner?: { id?: string }; ownerId?: string; protocol?: string; chainMigrationStatus?: string },
     v2Consulted: boolean,
-    strict = false,
-    asGiven = false,
+    opts: { strict?: boolean } & AsGivenOption = {},
   ): Promise<MigrationStatus> {
     if (source === 'indexerV2' && this.isV2Indexer) {
       return classifyV2IndexerRecord(data);
@@ -683,9 +682,9 @@ export class MetadataService {
     // on a v1-dialect network (e.g. mainnet today), or a blockchain record
     // missing its precomputed status.
     try {
-      return await this.classifyOnChain(network, name, asGiven);
+      return await this.classifyOnChain(network, name, !!opts.asGiven);
     } catch (error) {
-      if (strict) {
+      if (opts.strict) {
         throw error instanceof UpstreamError
           ? error
           : new UpstreamError(`on-chain corroboration failed for ${name} on ${network}`, { cause: error });
@@ -1042,7 +1041,7 @@ export class MetadataService {
     opts: TokenMetadataOptions = {},
   ): Promise<MetadataResponse> {
     const v2MigrationStatus = await this.statusFromSource(
-      source, network, domain.name, domain, v2Consulted, false, !!opts.asGiven,
+      source, network, domain.name, domain, v2Consulted, { asGiven: opts.asGiven },
     );
 
     const urls = this.selfUrls(domain.name, network, registryType, baseUrl, opts.imageUrl);
