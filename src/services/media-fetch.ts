@@ -197,7 +197,12 @@ export async function fetchMediaUrl(
       console.log(`media host ${host} answered 429 for ${current.toString()}, pausing it for ${MEDIA_HOST_PAUSE_MS / 1000}s`);
     }
 
-    const location = response.status >= 300 && response.status < 400 ? response.headers.get('Location') : null;
+    const isRedirect = response.status === 301
+      || response.status === 302
+      || response.status === 303
+      || response.status === 307
+      || response.status === 308;
+    const location = isRedirect ? response.headers.get('Location') : null;
     if (!location) return response;
 
     // Release the redirect body before following it.
