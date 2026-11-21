@@ -297,6 +297,34 @@ describe('an expiry verdict belongs to one token only (C8)', () => {
     expect(expiryOf(meta)).toBe(Date.parse('2030-01-01T00:00:00Z'));
   });
 
+  it.each([
+    { lapses: 'Lantern.eth', stays: 'lantern.eth' },
+    { lapses: 'quarry.eth', stays: 'Quarry.eth' },
+  ])("$lapses lapsing after both are cached leaves $stays's cache entry and response intact", async ({ lapses, stays }) => {
+    register(lapses, '2040-01-01T00:00:00Z');
+    register(stays, '2041-01-01T00:00:00Z');
+    const path = (n: string) => `/mainnet/${NAME_WRAPPER}/${wrapperToken(n)}`;
+    const keyOf = (n: string) => `meta:mainnet:namewrapper:${n.toLowerCase()}${n === n.toLowerCase() ? '' : `:${namehashAsGiven(n)}`}`;
+    for (const n of [lapses, stays]) expect((await get(path(n))).status).toBe(200);
+    const cached = store.get(keyOf(stays));
+    expect(cached).toBeDefined();
+
+    try {
+      register(lapses, '2026-11-01T00:00:00Z'); // now in the past
+      vi.setSystemTime(NOW + 10 * 60 * 1000); // past the live expiry verdict's TTL
+      for (let i = 0; i < 2; i++) {
+        expect((await get(path(lapses))).status).toBe(410);
+        const res = await get(path(stays));
+        expect(res.status).toBe(200);
+        expect(res.headers.get('X-Cache-Status')).toBe('hit');
+        expect(expiryOf(await json(res))).toBe(Date.parse('2041-01-01T00:00:00Z'));
+      }
+      expect(store.get(keyOf(stays))).toBe(cached); // never evicted or rewritten
+    } finally {
+      vi.setSystemTime(NOW);
+    }
+  });
+
   it("the image route gates each token's card on its own expiry too", async () => {
     register('harbor.eth', '2040-01-01T00:00:00Z');
     register('HARBOR.eth', '2025-01-01T00:00:00Z'); // lapsed
