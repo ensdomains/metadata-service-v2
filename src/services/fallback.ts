@@ -85,7 +85,8 @@ export class FallbackService {
     operation: {
       indexerV2: () => Promise<T>;
       indexerV1?: () => Promise<T>;
-      blockchain: () => Promise<T>;
+      // Omitted for a lookup the chain tier cannot answer.
+      blockchain?: () => Promise<T>;
     },
     operationName: string
   ): Promise<FallbackResult<T>> {
@@ -157,7 +158,7 @@ export class FallbackService {
 
     // Fallback to blockchain if indexerV2 failed or is disabled
     // No retries here — BlockchainService.executeWithFallback already cycles through RPC endpoints
-    if (this.config.blockchain.enabled) {
+    if (this.config.blockchain.enabled && operation.blockchain) {
       try {
         const data = await operation.blockchain();
         return {
@@ -312,9 +313,9 @@ export class FallbackService {
 
   // A token's own domain record, for a name that is not in canonical form (see
   // AsGivenOption): looked up by its namehash as given, never by name, which
-  // the indexers lowercase into the registered name's record. The chain tier
-  // only reads canonical names, so it has no answer here: indexers missing is a
-  // not-found, an indexer outage still an UpstreamError.
+  // the indexers lowercase into the registered name's record. There is no chain
+  // tier (its readers canonicalize): indexers missing is a not-found, an
+  // indexer outage still an UpstreamError.
   async getDomainMetadataByNode(name: string) {
     if (!validateEnsName(name)) {
       throw new InvalidNameError();
@@ -336,11 +337,8 @@ export class FallbackService {
       {
         indexerV2: () => byNode(this.indexerV2, 'indexerV2'),
         indexerV1: () => byNode(this.indexerV1!, 'indexerV1'),
-        blockchain: async () => {
-          throw new NotFoundError(`${name} is not in canonical form; the chain tier cannot read it`);
-        },
       },
-      'getDomain'
+      'getDomainByNode'
     );
   }
 
