@@ -3,7 +3,7 @@ import type { IndexerService, IndexerDomain, IndexerMigrationStatus } from './in
 import type { SharedBreakerState } from './breaker-state';
 import { type BlockchainService, CONTRACTS } from './blockchain';
 import type { ResolverService, NameData } from './resolver';
-import { namehash, canonicalizeName, validateEnsName, isEmptyAddress } from '../utils/ens';
+import { namehash, namehashAsGiven, canonicalizeName, validateEnsName, isEmptyAddress } from '../utils/ens';
 import { type NetworkName } from '../types';
 import { NotFoundError, RequestDeadlineError, UpstreamError, InvalidNameError } from './errors';
 
@@ -304,6 +304,40 @@ export class FallbackService {
             // `native`, the chain can't prove provenance).
             chainMigrationStatus: nameData.migrationStatus,
           };
+        },
+      },
+      'getDomain'
+    );
+  }
+
+  // A token's own domain record, for a name that is not in canonical form (see
+  // AsGivenOption): looked up by its namehash as given, never by name, which
+  // the indexers lowercase into the registered name's record. The chain tier
+  // only reads canonical names, so it has no answer here: indexers missing is a
+  // not-found, an indexer outage still an UpstreamError.
+  async getDomainMetadataByNode(name: string) {
+    if (!validateEnsName(name)) {
+      throw new InvalidNameError();
+    }
+    const node = namehashAsGiven(name);
+    const byNode = async (indexer: IndexerService, tier: string) => {
+      const { domain } = await indexer.getDomainByNamehash(node);
+      if (domain === undefined) {
+        throw new UpstreamError(`Malformed ${tier} response for ${node}: no domain field`);
+      }
+      if (!domain) {
+        throw new NotFoundError(`Domain ${node} not found in ${tier}`);
+      }
+      // The record is the token's: keep its name as given.
+      return { ...domain, name };
+    };
+
+    return this.executeWithFallback<IndexerDomain>(
+      {
+        indexerV2: () => byNode(this.indexerV2, 'indexerV2'),
+        indexerV1: () => byNode(this.indexerV1!, 'indexerV1'),
+        blockchain: async () => {
+          throw new NotFoundError(`${name} is not in canonical form; the chain tier cannot read it`);
         },
       },
       'getDomain'

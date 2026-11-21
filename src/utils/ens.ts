@@ -212,6 +212,17 @@ export function canonicalizeName(name: string): string {
   return name.split(".").map(canonicalizeLabel).join(".");
 }
 
+// Look a name up as given instead of by its canonical form. A token's name can
+// be a case or ENSIP-15 variant of a registered name (the NameWrapper token of
+// OpenSea.eth is not opensea.eth's), and such a token is its own node: its own
+// record, expiry, cache entries and D1 row, all keyed on its namehash as given.
+export interface AsGivenOption {
+  asGiven?: boolean;
+}
+
+// The node a name hashes to as given (namehash above canonicalizes first).
+export { namehashAsGiven };
+
 function canonicalizeLabel(label: string): string {
   try {
     return normalize(label);
