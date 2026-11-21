@@ -315,7 +315,10 @@ export class FallbackService {
   // AsGivenOption): looked up by its namehash as given, never by name, which
   // the indexers lowercase into the registered name's record. There is no chain
   // tier (its readers canonicalize): indexers missing is a not-found, an
-  // indexer outage still an UpstreamError.
+  // indexer outage still an UpstreamError. A miss while the breaker skipped the
+  // primary index is no answer either, since no chain tier backs it: that is
+  // an UpstreamError too (503, or the D1 row), never a 404 for a token that
+  // resolveTokenId just found.
   async getDomainMetadataByNode(name: string) {
     if (!validateEnsName(name)) {
       throw new InvalidNameError();
@@ -333,13 +336,20 @@ export class FallbackService {
       return { ...domain, name };
     };
 
-    return this.executeWithFallback<IndexerDomain>(
-      {
-        indexerV2: () => byNode(this.indexerV2, 'indexerV2'),
-        indexerV1: () => byNode(this.indexerV1!, 'indexerV1'),
-      },
-      'getDomainByNode'
-    );
+    try {
+      return await this.executeWithFallback<IndexerDomain>(
+        {
+          indexerV2: () => byNode(this.indexerV2, 'indexerV2'),
+          indexerV1: () => byNode(this.indexerV1!, 'indexerV1'),
+        },
+        'getDomainByNode'
+      );
+    } catch (error) {
+      if (error instanceof NotFoundError && !error.definitive) {
+        throw new UpstreamError(`getDomainByNode: primary index skipped for ${node}`, { cause: error });
+      }
+      throw error;
+    }
   }
 
   // Migration status fallback

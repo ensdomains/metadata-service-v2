@@ -239,3 +239,23 @@ describe('FallbackService — fallthroughs counts tiers tried before the answeri
     expect((await svc.getDomainMetadata('fox.eth')).fallthroughs).toBe(0); // v2 skipped → v1
   });
 });
+
+describe('FallbackService — getDomainMetadataByNode (a token whose name is not canonical)', () => {
+  const byNode = (domain: any) => ({ getDomainByNamehash: vi.fn(async () => ({ domain, usedFallback: false })) }) as any;
+
+  it('a miss in the consulted v2 index is a definitive not-found', async () => {
+    const svc = new FallbackService(DEFAULT_FALLBACK_CONFIG, byNode(null), {} as any, makeResolver(), byNode(null));
+    const error = await svc.getDomainMetadataByNode('OpenSea.eth').catch((e) => e);
+    expect(error).toBeInstanceOf(NotFoundError);
+    expect(error.definitive).toBe(true);
+  });
+
+  it('a v1 miss while the breaker skips v2 is an outage, not a 404', async () => {
+    const v2 = { getDomainByNamehash: vi.fn().mockRejectedValueOnce(new UpstreamError('zigens down')) } as any;
+    const svc = new FallbackService(DEFAULT_FALLBACK_CONFIG, v2, {} as any, makeResolver(), byNode(null));
+
+    await expect(svc.getDomainMetadataByNode('OpenSea.eth')).rejects.toBeInstanceOf(UpstreamError); // trips the breaker
+    await expect(svc.getDomainMetadataByNode('OpenSea.eth')).rejects.toBeInstanceOf(UpstreamError);
+    expect(v2.getDomainByNamehash).toHaveBeenCalledTimes(1); // second lookup skipped v2
+  });
+});
