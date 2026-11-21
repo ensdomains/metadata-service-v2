@@ -4,8 +4,9 @@ import { readFileSync } from 'node:fs';
 import { labelhash, namehash as namehashAsGiven } from 'viem/ens';
 import { D1Service } from '../src/services/d1';
 import { MetadataService } from '../src/services/metadata';
+import { SyncService, DEFAULT_SYNC_CONFIG } from '../src/services/sync';
 import { UpstreamError } from '../src/services/errors';
-import type { IndexerDomain } from '../src/services/indexer';
+import type { IndexerDomain, IndexerService } from '../src/services/indexer';
 
 // WEB-2227: a token whose name is a case or look-alike variant of a registered
 // name (OpenSea.eth) is its own D1 row, keyed on its namehash as given. It used
@@ -57,8 +58,9 @@ function makeService(d1: D1Service) {
     { get: vi.fn().mockResolvedValue(null), put: vi.fn(), delete: vi.fn(), list: vi.fn() } as unknown as KVNamespace,
     { MAINNET_RPC_URL: 'https://mainnet.test.rpc', SEPOLIA_RPC_URL: 'https://sepolia.test.rpc' },
   );
-  const s = svc as unknown as { d1: D1Service; fallback: Fallback };
+  const s = svc as unknown as { d1: D1Service; sync: SyncService; fallback: Fallback; indexerV2: IndexerService };
   s.d1 = d1;
+  s.sync = new SyncService(d1, s.indexerV2, DEFAULT_SYNC_CONFIG);
   const hit = (name: string) => ({ data: record(name, name === REAL ? REAL_EXPIRY : VARIANT_EXPIRY), source: 'indexerV2', usedFallback: false, v2Consulted: true, fallthroughs: 0 });
   // As the indexers answer: by name lowercased (the registered name), by node as given.
   s.fallback.getDomainMetadata = vi.fn(async (name: string) => hit(name.toLowerCase()));
@@ -109,6 +111,20 @@ describe.skipIf(!DatabaseSync)('a case-variant token in D1 (C6)', () => {
     const real = await svc.getMetadata('mainnet', 'namewrapper', REAL, 'https://meta.test');
     expect(real).toMatchObject({ name: REAL, is_normalized: true, url: `https://app.ens.domains/name/${REAL}` });
     expect(expiryOf(real)).toBe(REAL_EXPIRY);
+  });
+
+  it('a fresh variant row is not written again', async () => {
+    const { db } = sqliteD1();
+    const d1 = new D1Service(db, 'mainnet');
+    const { svc } = makeService(d1);
+    const store = vi.spyOn(d1, 'storeDomain');
+    for (let i = 0; i < 2; i++) {
+      const writes: Promise<unknown>[] = [];
+      await svc.getMetadata('mainnet', 'namewrapper', VARIANT, 'https://meta.test', { waitUntil: (p) => void writes.push(p) }, { asGiven: true });
+      await Promise.all(writes);
+    }
+    expect(store).toHaveBeenCalledTimes(1);
+    expect(store).toHaveBeenCalledWith(expect.objectContaining({ name: VARIANT }), 'ensnode', { asGiven: true });
   });
 
   it('a name read without asGiven still binds the canonical name', async () => {

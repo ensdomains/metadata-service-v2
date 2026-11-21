@@ -220,6 +220,12 @@ export interface AsGivenOption {
   asGiven?: boolean;
 }
 
+// The trailing AsGivenOption argument, passed only for a token's own name so
+// canonical lookups keep their call shape.
+export function asGivenArg(asGiven: boolean): [] | [AsGivenOption] {
+  return asGiven ? [{ asGiven }] : [];
+}
+
 // The node a name hashes to as given (namehash above canonicalizes first).
 export { namehashAsGiven };
 

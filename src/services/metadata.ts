@@ -32,6 +32,7 @@ import {
   Version,
   tokenIdToHex,
   namehashAsGiven,
+  asGivenArg,
   type AsGivenOption,
 } from "../utils/ens";
 import { CONTRACTS } from "./blockchain";
@@ -50,12 +51,6 @@ export class DomainExpiredError extends Error {
  *  the name routes canonicalize, so they would draw the registered name. */
 export interface TokenMetadataOptions extends AsGivenOption {
   imageUrl?: string;
-}
-
-// The trailing AsGivenOption argument, passed only for a token's own name so
-// canonical lookups keep their call shape.
-function asGivenArg(asGiven: boolean): [] | [AsGivenOption] {
-  return asGiven ? [{ asGiven }] : [];
 }
 
 export interface BlockchainEnvironment {
@@ -271,18 +266,9 @@ export class MetadataService {
         // syncDomain always did: an indexerV1 hit means the primary indexer
         // just missed or failed for this name. Without an execution context
         // the sync still runs, just not registered with the runtime.
-        if (source === "indexerV2" && asGiven && this.d1) {
-          // A token's own record goes to its own row only: the sync's
-          // follow-ups (migration status, hierarchy) are the registered name's.
-          const store = this.d1
-            .storeDomain(domain as IndexerDomain, 'ensnode', { asGiven })
-            .catch((error) =>
-              console.warn(`Failed to store ${identifier} in D1:`, error),
-            );
-          executionCtx?.waitUntil(store);
-        } else if (source === "indexerV2" && this.sync) {
+        if (source === "indexerV2" && this.sync) {
           const sync = this.sync
-            .syncDomain(identifier, false, domain as IndexerDomain)
+            .syncDomain(identifier, false, domain as IndexerDomain, ...asGivenArg(asGiven))
             .catch((error) =>
               console.warn(`Failed to sync ${identifier} to D1:`, error),
             );
