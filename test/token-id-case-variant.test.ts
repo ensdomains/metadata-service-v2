@@ -208,6 +208,25 @@ describe.each(routes)('the $route token of a case or look-alike variant', ({ con
       expect(avatarLookups).not.toHaveBeenCalled();
     });
 
+    it("draws opensea.eth's avatar on opensea.eth's card only, never on its own (C4)", async () => {
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+      avatarLookups.mockImplementation((async (name: string) =>
+        (name === 'opensea.eth' ? { buffer: png, mimeType: 'image/png' } : null)) as never);
+      try {
+        const realCard = await (await get(`${realPath}/image`)).text();
+        expect(realCard).toContain('<image'); // the registered name's avatar is on its card
+
+        avatarLookups.mockClear();
+        const variantCard = await (await get(`${variantPath}/image`)).text();
+        expect(variantCard).toContain('url(#invalidName)');
+        expect(variantCard).not.toContain('<image');
+        expect(variantCard).not.toContain(png.toString('base64'));
+        expect(avatarLookups).not.toHaveBeenCalled();
+      } finally {
+        avatarLookups.mockImplementation(async () => null);
+      }
+    });
+
     it.each(['real first', 'variant first'])('keeps its own cache entry apart from opensea.eth (%s) (C5, C9)', async (order) => {
       const paths = order === 'real first' ? [realPath, variantPath] : [variantPath, realPath];
       for (const p of paths) await get(p); // cold, written back
