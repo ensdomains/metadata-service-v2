@@ -526,9 +526,12 @@ async function handleMetadata(
   // NameWrapper token of OpenSea.eth) is its own node, never the registered
   // name: its expiry, record, cache entry and D1 row are its own, and its image
   // is drawn by the token route (the name route would draw the registered name).
+  // The token id is written in decimal (resolveTokenId has validated it): the
+  // response is cached for every form of the id, so its URL must not depend
+  // on how the first request wrote it.
   const asGiven = !!token && isTokenOwnName(name);
   const opts: TokenMetadataOptions = asGiven
-    ? { asGiven, imageUrl: `${baseUrl}/${network}/${token.contractAddress.toLowerCase()}/${token.tokenId}/image` }
+    ? { asGiven, imageUrl: `${baseUrl}/${network}/${token.contractAddress.toLowerCase()}/${BigInt(token.tokenId)}/image` }
     : {};
 
   // Check expiry before anything else (including cache)

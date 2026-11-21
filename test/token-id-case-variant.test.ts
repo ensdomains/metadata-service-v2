@@ -191,6 +191,12 @@ describe.each(routes)('the $route token of a case or look-alike variant', ({ con
       // The token route's card: the name route would canonicalize to opensea.eth.
       expect(meta.image).toBe(`http://localhost${variantPath.toLowerCase()}/image`);
 
+      // Cached for every form of the id: a hex request that fills the cache
+      // still writes the decimal URL.
+      store.clear();
+      const hexPath = `/mainnet/${contract}/0x${BigInt(token(variant)).toString(16)}`;
+      expect((await json(await get(hexPath))).image).toBe(meta.image);
+
       avatarLookups.mockClear();
       const card = await get(new URL(meta.image).pathname);
       expect(card.status).toBe(200);
