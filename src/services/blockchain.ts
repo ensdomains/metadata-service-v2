@@ -228,10 +228,15 @@ export const UNIVERSAL_RESOLVER_V2_ABI = [
     stateMutability: 'view',
     type: 'function',
   },
-  // Name-level owner lookup (DNS-encoded name, any depth) — pure on-chain walk.
+] as const;
+
+// ENS v2 UniversalHelper — the registry walks the UR dropped. `findExactOwner`
+// replaces the UR's old `findOwner`: owner of exactly the DNS-encoded name (any
+// depth), zero when unowned.
+export const UNIVERSAL_HELPER_ABI = [
   {
     inputs: [{ name: 'name', type: 'bytes' }],
-    name: 'findOwner',
+    name: 'findExactOwner',
     outputs: [{ name: '', type: 'address' }],
     stateMutability: 'view',
     type: 'function',
@@ -712,7 +717,7 @@ export class BlockchainService {
 
   /**
    * On-chain v2 record for the fallback tier (used when the indexers are down):
-   * owner (any depth, via UR.findOwner over the DNS-encoded name), resolver (via
+   * owner (any depth, via UniversalHelper.findExactOwner over the DNS-encoded name), resolver (via
    * getResolverV2), and — for .eth 2LDs — status/expiry from the ETHRegistry.
    * Returns null when the name is not REGISTERED on v2 (then the v1 registry is
    * authoritative). Throws UpstreamError when the chain cannot be read.
@@ -730,13 +735,13 @@ export class BlockchainService {
     let owner = registration.owner;
     if (!is2ld) {
       // Subname: the 2LD's registry entry doesn't own it — resolve the actual
-      // owner through the UR's name-level walk. The walk runs through
-      // subregistries the name chooses, so it never marks an endpoint.
-      const ur = await this.getV2UniversalResolver(network);
-      if (ur) {
+      // owner through the UniversalHelper's name-level walk. The walk runs
+      // through subregistries the name chooses, so it never marks an endpoint.
+      const helper = ENS_V2_CONTRACTS[network].universalHelper;
+      if (helper.startsWith('0x')) {
         const { result } = await this.executeWithFallback(network, async (client) => {
-          const urContract = getContract({ address: ur, abi: UNIVERSAL_RESOLVER_V2_ABI, client });
-          return await urContract.read.findOwner([dnsEncodeName(canonicalizeName(name))]) as string;
+          const helperContract = getContract({ address: helper as `0x${string}`, abi: UNIVERSAL_HELPER_ABI, client });
+          return await helperContract.read.findExactOwner([dnsEncodeName(canonicalizeName(name))]) as string;
         });
         owner = result;
       }
