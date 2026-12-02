@@ -46,6 +46,11 @@ export interface V2Contracts {
    * resolution path falls back to manual registry traversal until it's set.
    */
   universalResolver: string;
+  /**
+   * UniversalHelper: the registry-walking views the UR dropped (it kept only
+   * `findResolver`). Used for the subname owner lookup via `findExactOwner`.
+   */
+  universalHelper: string;
   legacyRegistry: string;
   legacyNameWrapper: string;
   legacyResolver: string;
@@ -121,6 +126,7 @@ export const NETWORKS = {
       // reverts, so BlockchainService uses the registries above and walks them
       // itself; it switches to the proxy on its own once the probe answers.
       universalResolver: '0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe',
+      universalHelper: '0x46AE127D14683Ac74eF151e46ae2117A1A25C676', // ensjs ensL1Contracts.mainnet
       legacyRegistry: '0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e',
       legacyNameWrapper: '0xD4416b13d2b3a9aBae7AcD5D6C2BbDBE25686401',
       legacyResolver: '0xF29100983E058B709F3D539b0c765937B804AC15',
@@ -161,9 +167,10 @@ export const NETWORKS = {
       // implementations walk whichever registries they were deployed with and go
       // dead on redeploys (the June one returned resolver=0 for live names,
       // verified 2026-07-14); the proxy tracks the current implementation +
-      // registries. Used by BlockchainService (findResolver/findOwner + registry
+      // registries. Used by BlockchainService (findResolver + registry
       // discovery) and AvatarService (avatar/header records).
       universalResolver: '0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe',
+      universalHelper: '0xd453e5Bdb62CC3beA84341B1e306319C8Ffd7DFe', // ensjs ensL1Contracts.sepolia
       legacyRegistry: '0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e',
       legacyNameWrapper: '0x0635513f179D50A207757E05759CbD106d7dFcE8',
       legacyResolver: '0xE99638b40E4Fff0129D56f03b55b6bbC4BBE49b5',

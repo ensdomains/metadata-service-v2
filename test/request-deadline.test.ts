@@ -17,6 +17,7 @@ import {
   REGISTRY_V2_ABI,
   RESOLVER_ABI,
   UNIVERSAL_RESOLVER_V2_ABI,
+  UNIVERSAL_HELPER_ABI,
 } from '../src/services/blockchain';
 import { ResolverService } from '../src/services/resolver';
 import { IndexerService } from '../src/services/indexer';
@@ -107,12 +108,13 @@ const rpcOwner: Handler = async (init) => {
 const ZERO = '0x0000000000000000000000000000000000000000';
 const RESOLVER = '0x2222222222222222222222222222222222222222';
 const SUBREGISTRY = '0x3333333333333333333333333333333333333333';
-const { rootRegistry: ROOT, ethRegistry: ETH, universalResolver: UR } = ENS_V2_CONTRACTS.sepolia;
+const { rootRegistry: ROOT, ethRegistry: ETH, universalResolver: UR, universalHelper: HELPER } = ENS_V2_CONTRACTS.sepolia;
 const ENS_ABI: Abi = [
   ...ENS_REGISTRY_ABI,
   ...NAME_WRAPPER_ABI,
   ...REGISTRY_V2_ABI,
   ...UNIVERSAL_RESOLVER_V2_ABI,
+  ...UNIVERSAL_HELPER_ABI,
   ...RESOLVER_ABI,
   ...parseAbi(['function nameExpires(uint256 id) view returns (uint256)']),
 ];
@@ -127,7 +129,7 @@ const answer = (fn: string, result: unknown): Handler => async (init) => {
 };
 
 // A node serving the contracts the reads call: the v1 registry (owner OWNER,
-// resolver RESOLVER), registrar and NameWrapper, the UR, the v2 root and .eth
+// resolver RESOLVER), registrar and NameWrapper, the UR and UniversalHelper, the v2 root and .eth
 // registries (every name REGISTERED, its subregistry SUBREGISTRY) and
 // RESOLVER. `overrides` replaces the answer of one contract function.
 const ensNode = (overrides: Record<string, Handler> = {}): Handler => (init) => {
@@ -147,7 +149,7 @@ const ensNode = (overrides: Record<string, Handler> = {}): Handler => (init) => 
     getStatus: 2,
     getState: { status: 2, expiry: 0n, latestOwner: OWNER, tokenId: 0n, resource: 0n },
     findResolver: [RESOLVER, NODE, 0n],
-    findOwner: OWNER,
+    findExactOwner: OWNER,
     text: '',
     addr: OWNER,
     contenthash: '0x',
@@ -613,7 +615,7 @@ describe('which RPC reads mark an endpoint', () => {
     ['a contenthash', at(RESOLVER, 'contenthash'), (svc: BlockchainService) => svc.getContenthash('sepolia', RESOLVER, NODE)],
     ['the UR resolver walk', at(UR, 'findResolver'), (svc: BlockchainService) => svc.getResolverV2('sepolia', 'sub.name.eth')],
     ['the registry walk', at(SUBREGISTRY, 'getSubregistry'), (svc: BlockchainService) => svc.getResolverHierarchical('sepolia', 'sub.name.eth')],
-    ['the UR owner walk', at(UR, 'findOwner'), (svc: BlockchainService) => svc.getV2NameRecord('sepolia', 'sub.name.eth')],
+    ['the helper owner walk', at(HELPER, 'findExactOwner'), (svc: BlockchainService) => svc.getV2NameRecord('sepolia', 'sub.name.eth')],
   ])('never marks it when %s times out', async (_, slow, read) => {
     let slowCalls = 0;
     stubFetch({ [lone]: ensNode({ [slow]: (init) => { slowCalls++; return hang(init); } }) });
