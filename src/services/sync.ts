@@ -1,7 +1,7 @@
 // Sync service for storing ensnode data in D1 for fast local queries
 import { D1Service } from './d1';
 import { IndexerService, type IndexerDomain } from './indexer';
-import { validateEnsName, canonicalizeName } from '../utils/ens';
+import { validateEnsName, canonicalizeName, namehashAsGiven, asGivenArg, type AsGivenOption } from '../utils/ens';
 import { MIGRATION_STATUS } from '../types';
 import { classifyV2IndexerRecord } from '../utils/migration';
 
@@ -29,13 +29,21 @@ export class SyncService {
 
   // Sync a single domain from ensnode to D1. `fetched` is the domain the caller
   // already read from the same indexer (getMetadata): it is stored as-is
-  // instead of being queried again.
-  async syncDomain(name: string, force: boolean = false, fetched?: IndexerDomain): Promise<SyncResult> {
+  // instead of being queried again. A token's own name (asGiven) is read and
+  // stored as its own row, without the follow-ups (migration status,
+  // hierarchy), which belong to the registered name.
+  async syncDomain(
+    name: string,
+    force: boolean = false,
+    fetched?: IndexerDomain,
+    opts?: AsGivenOption,
+  ): Promise<SyncResult> {
     const startTime = Date.now();
     let processed = 0;
     let stored = 0;
     let errors = 0;
     let lastError: string | undefined;
+    const asGiven = !!opts?.asGiven;
 
     try {
       if (!validateEnsName(name)) {
@@ -44,7 +52,7 @@ export class SyncService {
 
       // Check if we need to sync (unless forced)
       if (!force) {
-        const existing = await this.d1.getDomain(name);
+        const existing = await this.d1.getDomain(name, ...asGivenArg(asGiven));
         if (existing && (Date.now() - existing.last_updated) < this.config.staleThreshold) {
           return {
             operation: 'domains',
@@ -61,14 +69,17 @@ export class SyncService {
       // Fetch from ensnode, unless the caller already has the domain
       const { domain, usedFallback } = fetched
         ? { domain: fetched, usedFallback: false }
-        : await this.indexerV2.getDomain(name);
+        : asGiven
+          // By node: the indexer lowercases a name into the registered name's record.
+          ? await this.indexerV2.getDomainByNamehash(namehashAsGiven(name))
+          : await this.indexerV2.getDomain(name);
 
       if (domain) {
-        await this.d1.storeDomain(domain, 'ensnode');
+        await this.d1.storeDomain(domain, 'ensnode', ...asGivenArg(asGiven));
         stored = 1;
 
         // Also sync related data
-        await this.syncDomainRelatedData(name, domain);
+        if (!asGiven) await this.syncDomainRelatedData(name, domain);
 
         console.log(`Synced domain ${name} to D1${usedFallback ? ' (used fallback)' : ''}`);
       } else {
