@@ -12,7 +12,7 @@ import {
 import { ccipBudgetedHttp, guardedCcipRequest } from './ccip-request';
 import { NETWORKS, SUPPORTED_NETWORKS, type NetworkName, type V1Contracts, type V2Contracts } from '../config/networks';
 import type { NetworkConfig } from '../types';
-import { namehash, labelhash, canonicalizeName, dnsEncodeName, eth2ldLabel, isEmptyAddress } from '../utils/ens';
+import { namehash, labelhash, canonicalizeName, dnsEncodeName, eth2ldLabel, isEmptyAddress, MAX_NAME_LABELS } from '../utils/ens';
 import { RequestDeadlineError, UpstreamError } from './errors';
 import {
   beginRpcAttempt,
@@ -96,6 +96,16 @@ export const REGISTRY_V2_ABI = [
     inputs: [{ name: 'label', type: 'string' }],
     name: 'getSubregistry',
     outputs: [{ name: '', type: 'address' }],
+    stateMutability: 'view',
+    type: 'function',
+  },
+  {
+    inputs: [],
+    name: 'getParent',
+    outputs: [
+      { name: 'parent', type: 'address' },
+      { name: 'label', type: 'string' },
+    ],
     stateMutability: 'view',
     type: 'function',
   },
@@ -641,6 +651,55 @@ export class BlockchainService {
     return this.v2RegistryCache.get(network)?.urServesV2
       ? ENS_V2_CONTRACTS[network].universalResolver as `0x${string}`
       : null;
+  }
+
+  /**
+   * The canonical name of the v2 registry at `registry`, as contracts-v2's
+   * LibRegistry.findCanonicalName builds it: walk up by the registry's own
+   * getParent(), and accept each step only if the parent's getSubregistry(label)
+   * points back at the registry, up to the live root registry. '' for the root
+   * itself. Null when the registry has no canonical name: no parent, a parent
+   * that does not point back (a registry moved away), a contract without
+   * getParent(), or a chain deeper than a name can be.
+   *
+   * Any name can point its subregistry at any registry, so only this two-way
+   * check says which name a registry serves; the indexer's name for a registry
+   * is whichever name pointed at it first. Throws UpstreamError when the chain
+   * cannot be read. The registries are the names' choice, so the walk never
+   * marks an endpoint.
+   */
+  async findCanonicalRegistryName(network: NetworkName, registry: string): Promise<string | null> {
+    const registries = await this.getV2Registries(network);
+    if (!registries) return null;
+    const root = registries.root.toLowerCase();
+
+    const labels: string[] = [];
+    let current = registry.toLowerCase() as `0x${string}`;
+    for (let depth = 0; depth <= MAX_NAME_LABELS; depth++) {
+      if (current === root) return labels.join('.');
+      const { result: step } = await this.executeWithFallback(network, async (client) => {
+        let parent: `0x${string}`;
+        let label: string;
+        try {
+          [parent, label] = await getContract({ address: current, abi: REGISTRY_V2_ABI, client })
+            .read.getParent() as [`0x${string}`, string];
+          if (isEmptyAddress(parent) || !label || label.includes('.')) return null;
+          const child = await getContract({ address: parent, abi: REGISTRY_V2_ABI, client })
+            .read.getSubregistry([label]) as string;
+          if (child.toLowerCase() !== current) return null;
+        } catch (error) {
+          // A revert is the contract's answer (not a registry, or not one with
+          // a parent), not an endpoint failure.
+          if (isRevert(error)) return null;
+          throw error;
+        }
+        return { parent: parent.toLowerCase() as `0x${string}`, label };
+      });
+      if (!step) return null;
+      labels.push(step.label);
+      current = step.parent;
+    }
+    return null;
   }
 
   // Check ENS v2 migration status via ETHRegistry.getStatus()
