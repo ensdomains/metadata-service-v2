@@ -12,7 +12,7 @@ import {
 import { ccipBudgetedHttp, guardedCcipRequest } from './ccip-request';
 import { NETWORKS, SUPPORTED_NETWORKS, type NetworkName, type V1Contracts, type V2Contracts } from '../config/networks';
 import type { NetworkConfig } from '../types';
-import { namehash, literalLabelhash, canonicalizeName, dnsEncodeName, eth2ldLabel, isEmptyAddress } from '../utils/ens';
+import { literalNamehash, literalLabelhash, canonicalizeName, dnsEncodeName, eth2ldLabel, isEmptyAddress } from '../utils/ens';
 import { RequestDeadlineError, UpstreamError } from './errors';
 import {
   beginRpcAttempt,
@@ -776,7 +776,7 @@ export class BlockchainService {
   async getResolverV2(network: NetworkName, name: string): Promise<string> {
     // Case 1: Unmigrated - use legacy v1 registry
     if (await this.isUnmigratedName(network, name)) {
-      const node = namehash(name);
+      const node = literalNamehash(canonicalizeName(name));
       return await this.getResolver(network, node);
     }
 

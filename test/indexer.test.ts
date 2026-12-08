@@ -42,8 +42,8 @@ const mockDomainData = {
 };
 
 // Mock the namehash function with enhanced data
-vi.mock("../src/utils/ens", () => ({
-  namehash: (name: string) => {
+vi.mock("../src/utils/ens", () => {
+  const namehash = (name: string) => {
     if (name === "test.eth") {
       return mockDomainData["test.eth"].id;
     }
@@ -54,17 +54,21 @@ vi.mock("../src/utils/ens", () => ({
       return "0x1111111111111111111111111111111111111111111111111111111111111111";
     }
     return "0x0000000000000000000000000000000000000000000000000000000000000000";
-  },
-  validateEnsName: (name: string) => {
-    return (
-      typeof name === "string" &&
-      name.length > 0 &&
-      !name.includes("..") &&
-      name.endsWith(".eth")
-    );
-  },
-  canonicalizeName: (name: string) => name.toLowerCase(),
-}));
+  };
+  return {
+    namehash,
+    literalNamehash: namehash,
+    validateEnsName: (name: string) => {
+      return (
+        typeof name === "string" &&
+        name.length > 0 &&
+        !name.includes("..") &&
+        name.endsWith(".eth")
+      );
+    },
+    canonicalizeName: (name: string) => name.toLowerCase(),
+  };
+});
 
 // Mock GraphQL client — the real code calls request({ document, variables, signal })
 vi.mock("graphql-request", () => ({

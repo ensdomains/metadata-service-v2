@@ -1,5 +1,5 @@
 import { GraphQLClient } from "graphql-request";
-import { canonicalTokenId, namehash } from "../utils/ens";
+import { canonicalTokenId, canonicalizeName, literalNamehash } from "../utils/ens";
 import { RequestDeadlineError, UpstreamError } from "./errors";
 import { timeLeftForAttempt } from "./request-budget";
 
@@ -438,7 +438,7 @@ export class IndexerService {
     if (this.apiVersion === 'v2') {
       return name.toLowerCase();
     }
-    return namehash(name.toLowerCase());
+    return literalNamehash(canonicalizeName(name));
   }
 
   // Execute a GraphQL query. A transport/timeout/GraphQL failure is retried once
@@ -693,7 +693,7 @@ export class IndexerService {
       return { domains: data.domains, usedFallback };
     }
 
-    const nameHashes = names.map((name) => namehash(name.toLowerCase()));
+    const nameHashes = names.map((name) => literalNamehash(canonicalizeName(name)));
     const { data, usedFallback } = await this.executeQuery<{
       domains: IndexerDomain[];
     }>(V1_GET_DOMAINS, { ids: nameHashes, first: nameHashes.length }, 'domains');

@@ -1,6 +1,6 @@
 import { getContract } from 'viem';
 import { BlockchainService, CONTRACTS, NAME_WRAPPER_ABI } from './blockchain';
-import { namehash, labelhash, isEmptyAddress } from '../utils/ens';
+import { literalNamehash, literalLabelhash, canonicalizeName, isEmptyAddress } from '../utils/ens';
 import { MIGRATION_STATUS, NetworkName, MigrationStatus } from '../types';
 import { NotFoundError, UpstreamError } from './errors';
 
@@ -29,7 +29,7 @@ export class ResolverService {
 
   // Resolve name data from the requested network
   async resolveName(name: string, tokenId: string, preferredNetwork: NetworkName = 'mainnet'): Promise<NameData> {
-    const node = namehash(name);
+    const node = literalNamehash(canonicalizeName(name));
 
     try {
       const data = await this.resolveFromNetwork(name, tokenId, node, preferredNetwork);
@@ -111,7 +111,7 @@ export class ResolverService {
       // For .eth names, try to get expiry from registrar
       if (name.endsWith('.eth') && name.split('.').length === 2) {
         try {
-          const labelHash = labelhash(name.split('.')[0]);
+          const labelHash = literalLabelhash(name.split('.')[0]);
           const expiryResult = await this.blockchain.getExpiry(network, labelHash);
           if (expiryResult) {
             expiry = expiryResult;
