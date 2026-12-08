@@ -514,11 +514,12 @@ async function handleMetadata(
   network: NetworkName,
   registryType: string,
   name: string,
+  tokenLabelhash?: `0x${string}`,
 ) {
   const { metadataService, metadataCacheService } = getServices(c.env, network);
 
   // Check expiry before anything else (including cache)
-  await metadataService.checkExpiry(name);
+  await metadataService.checkExpiry(name, tokenLabelhash);
 
   const url = new URL(c.req.url);
   const baseUrl = `${url.protocol}//${url.host}`;
@@ -651,12 +652,12 @@ app.get(
       // v1 route: param2 is a contract address (0x-prefixed hex)
       if (isContractAddress(param2)) {
         const { metadataService } = getServices(c.env, network);
-        const { name, registryType } = await metadataService.resolveTokenId(
+        const { name, registryType, labelhash } = await metadataService.resolveTokenId(
           network,
           param2,
           metadataTokenId(param3),
         );
-        return await handleMetadata(c, network, registryType, name);
+        return await handleMetadata(c, network, registryType, name, labelhash);
       }
 
       // v2 route: param2 is registryType
@@ -1050,6 +1051,7 @@ app.get(
 
       let name: string;
       let registryType: 'registry' | 'namewrapper';
+      let tokenLabelhash: `0x${string}` | undefined;
 
       if (isContractAddress(param2)) {
         // v1: resolve tokenId to name
@@ -1061,6 +1063,7 @@ app.get(
         );
         name = resolved.name;
         registryType = resolved.registryType;
+        tokenLabelhash = resolved.labelhash;
       } else if (param2 === 'registry' || param2 === 'namewrapper') {
         // v2: param3 is the ENS name
         name = canonicalizeName(param3);
@@ -1072,7 +1075,7 @@ app.get(
       // Don't render an NFT for an expired name. Existence (→404 if unregistered)
       // and the badge status are resolved together inside handleImage in one pass.
       const { metadataService } = getServices(c.env, network);
-      await metadataService.checkExpiry(name);   // → 410 if expired
+      await metadataService.checkExpiry(name, tokenLabelhash);   // → 410 if expired
 
       return await handleImage(c, network, name, registryType);
     } catch (error) {
@@ -1097,6 +1100,7 @@ app.get(
     try {
       let name: string;
       let registryType: 'registry' | 'namewrapper';
+      let tokenLabelhash: `0x${string}` | undefined;
 
       if (isContractAddress(param2)) {
         const { metadataService } = getServices(c.env, network);
@@ -1107,6 +1111,7 @@ app.get(
         );
         name = resolved.name;
         registryType = resolved.registryType;
+        tokenLabelhash = resolved.labelhash;
       } else if (param2 === 'registry' || param2 === 'namewrapper') {
         name = canonicalizeName(param3);
         registryType = param2;
@@ -1124,7 +1129,7 @@ app.get(
       // Don't render an NFT for an expired name (existence is enforced below via
       // the single resolveStatusForImage pass, which also gives the badge status).
       const { metadataService } = getServices(c.env, network);
-      await metadataService.checkExpiry(name);   // → 410 if expired
+      await metadataService.checkExpiry(name, tokenLabelhash);   // → 410 if expired
 
       // Get the SVG (reuses image pipeline)
       const { imageService, imageCacheService } = getImageServices(c.env, network);

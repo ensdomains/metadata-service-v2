@@ -11,6 +11,7 @@ import app from '../src/index';
 import { BlockchainService } from '../src/services/blockchain';
 import { MetadataService, DomainExpiredError } from '../src/services/metadata';
 import { UpstreamError } from '../src/services/errors';
+import { labelhash } from '../src/utils/ens';
 
 // Expiry gates:
 //  1) getMetadata's internal lapsed-expiryDate gate must only 410 when the
@@ -285,5 +286,25 @@ describe('/batch-metadata runs the same expiry gate as the single GET', () => {
     expect(body.total).toBe(2);
     expect(body.successful).toBe(1);
     expect(body.failed).toBe(1);
+  });
+});
+
+describe('token routes run the expiry gate with the token labelhash', () => {
+  const REGISTRAR = '0x57f1887a8BF19b14fC0dF6Fd9B2acc9Af147eA85';
+  const TOKEN = labelhash('fox');
+  const NAME = `[${TOKEN.slice(2)}].eth`;
+
+  it.each([['metadata', ''], ['image', '/image'], ['rasterize', '/rasterize']])('%s', async (_, suffix) => {
+    const lookup = vi.spyOn(MetadataService.prototype, 'resolveTokenId')
+      .mockResolvedValue({ name: NAME, registryType: 'registry', labelhash: TOKEN });
+    const gate = vi.spyOn(MetadataService.prototype, 'checkExpiry')
+      .mockRejectedValue(new DomainExpiredError(NAME, new Date(0)));
+
+    const res = await app.request(`/mainnet/${REGISTRAR}/${BigInt(TOKEN)}${suffix}`, {}, env, executionCtx);
+    expect(res.status).toBe(410);
+    expect(gate).toHaveBeenCalledWith(NAME, TOKEN);
+
+    lookup.mockRestore();
+    gate.mockRestore();
   });
 });

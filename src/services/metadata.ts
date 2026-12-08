@@ -22,7 +22,7 @@ import {
   validateEnsName,
   isResolvableEnsName,
   getLabel,
-  labelhash,
+  literalLabelhash,
   canonicalizeName,
   getCharacterSet,
   getSegmentLength,
@@ -330,7 +330,7 @@ export class MetadataService {
   //  - Every request runs this gate, so a live verdict read from the chain is
   //    cached in-isolate (expiry-verdict-cache.ts). An expired verdict never is
   //    (a renewal can undo it at any moment), and neither is a fail-open outcome.
-  async checkExpiry(name: string): Promise<void> {
+  async checkExpiry(name: string, tokenLabelhash?: `0x${string}`): Promise<void> {
     // ENS names are case-insensitive but labelhash is not: canonicalize before
     // the suffix check and any hashing, so `DeadName.ETH` gets the same verdict
     // as `deadname.eth` (a raw-case labelhash reads a nonexistent registrar
@@ -338,14 +338,16 @@ export class MetadataService {
     const canonical = canonicalizeName(name);
     if (!canonical.endsWith('.eth') || canonical.split('.').length !== 2) return;
 
-    const verdictKey = expiryVerdictKey(canonical);
+    // A token route passes its token's labelhash, which a `[…]` label from the v1 indexer stands for.
+    const hash = tokenLabelhash ?? literalLabelhash(canonical.split('.')[0]);
+    const verdictKey = tokenLabelhash ? constructEthNameHash(tokenLabelhash, Version.v1) : expiryVerdictKey(canonical);
     if (this.expiryVerdicts.isLive(verdictKey)) return;
 
     // The fail-open returns below cache nothing; settleExpiry caches a live verdict.
     if (this.blockchain.isV2Configured(this.network)) {
       let v2: { status: number; expiry: bigint } | null;
       try {
-        v2 = await this.blockchain.getV2Registration(this.network, canonical);
+        v2 = await this.blockchain.getV2Registration(this.network, canonical, hash);
       } catch (error) {
         console.warn(`[expiry] v2 registration unreadable for ${canonical} — failing open (no 410):`, error);
         return;
@@ -358,8 +360,6 @@ export class MetadataService {
 
     let expiry: bigint;
     try {
-      const label = canonical.split('.')[0];
-      const hash = labelhash(label);
       expiry = await this.blockchain.getExpiry(this.network, hash);
     } catch (error) {
       console.warn(`Failed to check expiry for ${canonical}:`, error);
@@ -450,7 +450,7 @@ export class MetadataService {
     network: NetworkName,
     contractAddress: string,
     tokenId: string,
-  ): Promise<{ name: string; registryType: 'registry' | 'namewrapper' }> {
+  ): Promise<{ name: string; registryType: 'registry' | 'namewrapper'; labelhash?: `0x${string}` }> {
     // A uint256 token id, in decimal or 0x/0X-prefixed hex. Anything else,
     // including values of 2^256 or more, is a client error, rejected before it
     // reaches BigInt()/pad() or an indexer query. (BigInt is safe once the
@@ -467,6 +467,7 @@ export class MetadataService {
 
     let registryType: 'registry' | 'namewrapper';
     let nameHash: string;
+    let tokenLabelhash: `0x${string}` | undefined;
     // Set for the ETHRegistry, whose namehash-form ids may name only its own
     // names (see below).
     let ethRegistryToken = false;
@@ -478,6 +479,7 @@ export class MetadataService {
       // BaseRegistrar: tokenId is labelhash → convert to .eth namehash
       registryType = 'registry';
       nameHash = constructEthNameHash(tokenHex, Version.v1);
+      tokenLabelhash = tokenHex;
     } else if (addr === contracts.nameWrapper.toLowerCase()) {
       // NameWrapper: tokenId is already a namehash
       registryType = 'namewrapper';
@@ -545,7 +547,7 @@ export class MetadataService {
       throw new NotFoundError(`No domain found for tokenId ${tokenId}`);
     }
 
-    return { name: domain.name, registryType };
+    return { name: domain.name, registryType, labelhash: tokenLabelhash };
   }
 
   /**

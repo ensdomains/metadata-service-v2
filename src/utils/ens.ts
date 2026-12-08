@@ -1,6 +1,6 @@
 import { namehash } from "@ensdomains/ensjs/utils";
 import { ens_normalize as normalize } from "@adraffy/ens-normalize";
-import { keccak256, numberToHex, pad, toHex } from "viem";
+import { concat, keccak256, numberToHex, pad, stringToBytes, toHex, zeroHash } from "viem";
 import { packetToBytes, labelhash, namehash as namehashAsGiven } from "viem/ens";
 
 // Type declaration for Intl.Segmenter
@@ -12,6 +12,19 @@ declare namespace Intl {
 
 // Re-export library utilities (namehash → ensjs, labelhash → viem, normalize → adraffy)
 export { namehash, normalize, labelhash };
+
+// Hash each label's bytes as written, like zigens and ENSv2; a `[…]` label is never decoded.
+export function literalLabelhash(label: string): `0x${string}` {
+  return keccak256(stringToBytes(label));
+}
+
+export function literalNamehash(name: string): `0x${string}` {
+  if (!name) return zeroHash;
+  return name.split(".").reduceRight<`0x${string}`>(
+    (node, label) => keccak256(concat([node, literalLabelhash(label)])),
+    zeroHash,
+  );
+}
 
 // Version enum
 export enum Version {

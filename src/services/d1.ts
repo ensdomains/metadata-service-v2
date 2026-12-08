@@ -9,7 +9,7 @@
 // this boundary. Rows arrive lowercase from the indexer and canonicalized from
 // the webhook, while request names may be mixed-case — without this a `Fox.eth`
 // request never found its own `fox.eth` row.
-import { namehash, labelhash, canonicalizeName } from '../utils/ens';
+import { literalNamehash, literalLabelhash, canonicalizeName } from '../utils/ens';
 import type { IndexerDomain } from './indexer';
 import type { MigrationStatus } from '../types';
 import { SUPPORTED_NETWORKS, type NetworkName } from '../config/networks';
@@ -137,10 +137,10 @@ export class D1Service {
     const canonicalName = canonicalizeName(domain.name);
     const record: Omit<D1DomainRecord, 'sync_version'> = {
       network: this.network,
-      id: namehash(canonicalName),
+      id: literalNamehash(canonicalName),
       name: canonicalName,
       label_name: domain.labelName || canonicalName.split('.')[0],
-      labelhash: domain.labelhash || labelhash(canonicalName.split('.')[0]),
+      labelhash: domain.labelhash || literalLabelhash(canonicalName.split('.')[0]),
       parent_id: domain.parentId || null,
       owner_id: domain.ownerId || null,
       resolver_id: domain.resolverId || null,
@@ -199,7 +199,7 @@ export class D1Service {
     const canonical = canonicalizeName(name);
     const record: Omit<D1MigrationRecord, 'sync_version'> = {
       network: this.network,
-      id: namehash(canonical),
+      id: literalNamehash(canonical),
       name: canonical,
       status,
       owner: data.owner || null,
@@ -217,9 +217,9 @@ export class D1Service {
         last_updated, sync_version
       ) VALUES (
         ?1, ?2, ?3, ?4,
-        COALESCE(?5, (SELECT owner FROM migration_status WHERE network = ?1 AND id = ?2)),
-        COALESCE(?6, (SELECT expiration_date FROM migration_status WHERE network = ?1 AND id = ?2)),
-        COALESCE(?7, (SELECT migration_date FROM migration_status WHERE network = ?1 AND id = ?2)),
+        COALESCE(?5, (SELECT owner FROM migration_status WHERE network = ?1 AND id = ?2 AND name = ?3)),
+        COALESCE(?6, (SELECT expiration_date FROM migration_status WHERE network = ?1 AND id = ?2 AND name = ?3)),
+        COALESCE(?7, (SELECT migration_date FROM migration_status WHERE network = ?1 AND id = ?2 AND name = ?3)),
         ?8,
         COALESCE((SELECT sync_version FROM migration_status WHERE network = ?1 AND id = ?2), 0) + 1
       )
@@ -234,16 +234,13 @@ export class D1Service {
   // By id, the row's key: rows written before names were canonicalized here
   // kept the request's spelling in `name` (`Fox.eth`), but their id was always
   // the namehash, which normalizes case, so it finds them for any spelling.
+  // A row is served only to the name stored in it.
   async getMigrationStatus(name: string): Promise<D1MigrationRecord | null> {
-    let id: string;
-    try {
-      id = namehash(canonicalizeName(name));
-    } catch {
-      return null; // the namehash rejects the name, so no row was ever written for it
-    }
+    const canonical = canonicalizeName(name);
     const stmt = this.db.prepare('SELECT * FROM migration_status WHERE network = ?1 AND id = ?2');
-    const result = await stmt.bind(this.network, id).first<D1MigrationRecord>();
-    return result && this.isFresh(result) ? result : null;
+    const result = await stmt.bind(this.network, literalNamehash(canonical)).first<D1MigrationRecord>();
+    if (!result || !this.isFresh(result) || canonicalizeName(result.name) !== canonical) return null;
+    return result;
   }
 
   // Registry hierarchy operations
@@ -253,7 +250,7 @@ export class D1Service {
     resolver: string;
     level: number;
   }>): Promise<void> {
-    const rootDomainId = namehash(canonicalizeName(name));
+    const rootDomainId = literalNamehash(canonicalizeName(name));
 
     // Clear the existing hierarchy for this domain and insert the new records,
     // in one batch (one round trip, one transaction).
@@ -265,12 +262,12 @@ export class D1Service {
     for (const level of hierarchy) {
       const record: Omit<D1HierarchyRecord, 'sync_version'> = {
         network: this.network,
-        id: namehash(canonicalizeName(level.name)),
+        id: literalNamehash(canonicalizeName(level.name)),
         name: canonicalizeName(level.name),
         owner: level.owner,
         resolver: level.resolver,
         level: level.level,
-        parent_id: level.level > 1 ? namehash(canonicalizeName(hierarchy.find(h => h.level === level.level - 1)?.name || '')) : null,
+        parent_id: level.level > 1 ? literalNamehash(canonicalizeName(hierarchy.find(h => h.level === level.level - 1)?.name || '')) : null,
         root_domain_id: rootDomainId,
         last_updated: Date.now(),
       };
@@ -294,15 +291,19 @@ export class D1Service {
     await this.db.batch(statements);
   }
 
+  // Only the name's own row and its parents' are served.
   async getHierarchy(name: string): Promise<D1HierarchyRecord[]> {
-    const rootDomainId = namehash(canonicalizeName(name));
+    const canonical = canonicalizeName(name);
+    const rootDomainId = literalNamehash(canonical);
     const stmt = this.db.prepare(`
       SELECT * FROM registry_hierarchy
       WHERE network = ?1 AND root_domain_id = ?2
       ORDER BY level ASC
     `);
     const result = await stmt.bind(this.network, rootDomainId).all<D1HierarchyRecord>();
-    return (result.results || []).filter((record) => this.isFresh(record));
+    return (result.results || []).filter((record) =>
+      this.isFresh(record) && (record.name === canonical || canonical.endsWith(`.${record.name}`)),
+    );
   }
 
   // Batch operations. All rows go in one db.batch() (one round trip and one

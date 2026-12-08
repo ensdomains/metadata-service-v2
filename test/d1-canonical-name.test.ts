@@ -1,7 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
+import { concat, keccak256, stringToBytes } from 'viem';
 import { D1Service } from '../src/services/d1';
+import type { IndexerDomain } from '../src/services/indexer';
 import { MetadataService } from '../src/services/metadata';
 import { UpstreamError } from '../src/services/errors';
 import { namehash } from '../src/utils/ens';
@@ -14,6 +16,11 @@ import { namehash } from '../src/utils/ens';
 
 const OWNER = '0x7bc153b2a4c8a2f3428bd0da77a901b81c6dd809';
 const ZERO = '0x0000000000000000000000000000000000000000';
+
+// A label written as `[hex]`, and the node of `<it>.eth` with that label hashed as text.
+const ENCODED = `[${keccak256(stringToBytes('fox')).slice(2)}]`;
+const ENCODED_NAME = `${ENCODED}.eth`;
+const ENCODED_NODE = keccak256(concat([namehash('eth'), keccak256(stringToBytes(ENCODED))]));
 
 function makeDb() {
   const calls: Array<{ sql: string; args: unknown[] }> = [];
@@ -104,6 +111,33 @@ describe('D1Service canonicalizes names on writes', () => {
   });
 });
 
+describe('D1Service keys a [hex] label by its own text', () => {
+  it('in every row id, labelhash, parent and root', async () => {
+    const { db, calls } = makeDb();
+    const svc = new D1Service(db, 'mainnet');
+    await svc.storeDomain({ name: ENCODED_NAME } as IndexerDomain, 'ensnode');
+    await svc.storeMigrationStatus(ENCODED_NAME, 'native', {});
+    await svc.getMigrationStatus(ENCODED_NAME);
+    await svc.storeHierarchy(ENCODED_NAME, [
+      { name: 'eth', owner: ZERO, resolver: ZERO, level: 1 },
+      { name: ENCODED_NAME, owner: OWNER, resolver: ZERO, level: 2 },
+      { name: `sub.${ENCODED_NAME}`, owner: OWNER, resolver: ZERO, level: 3 },
+    ]);
+    await svc.getHierarchy(ENCODED_NAME);
+
+    expect(ENCODED_NODE).not.toBe(namehash('fox.eth'));
+    expect(calls[0].args[1]).toBe(ENCODED_NODE);
+    expect(calls[0].args[4]).toBe(keccak256(stringToBytes(ENCODED)));
+    expect(calls[1].args[1]).toBe(ENCODED_NODE);
+    expect(calls[2].args[1]).toBe(ENCODED_NODE);
+    expect(calls[3].args[1]).toBe(ENCODED_NODE); // DELETE by root
+    expect(calls[5].args.slice(0, 3)).toEqual(['mainnet', ENCODED_NODE, ENCODED_NAME]);
+    expect(calls[5].args[7]).toBe(ENCODED_NODE);
+    expect(calls[6].args[6]).toBe(ENCODED_NODE); // the [hex] level as a parent
+    expect(calls[7].args[1]).toBe(ENCODED_NODE);
+  });
+});
+
 // Rows written before names were canonicalized here keep the request's spelling
 // in `name` (sync stored `Fox.eth` as given). Their `id` was always the
 // namehash, which normalizes case, so a read by id still finds them. Real SQLite
@@ -117,20 +151,20 @@ try {
   console.warn('[d1-canonical-name.test] node:sqlite unavailable on this Node — skipping real-SQL D1 suites');
 }
 
-describe.skipIf(!DatabaseSync)('D1 migration_status rows written before canonicalization', () => {
-  // The same subset of D1 the service uses, over real SQLite.
-  function sqliteD1() {
-    const sqlite = new DatabaseSync!(':memory:');
-    sqlite.exec(readFileSync(new URL('../migrations/002_network_scoping.sql', import.meta.url), 'utf8'));
-    const stmt = (sql: string, params: unknown[] = []): unknown => ({
-      bind: (...p: unknown[]) => stmt(sql, p),
-      run: async () => ({ success: true, results: [], meta: sqlite.prepare(sql).run(...(params as never[])) }),
-      first: async () => sqlite.prepare(sql).get(...(params as never[])) ?? null,
-      all: async () => ({ results: sqlite.prepare(sql).all(...(params as never[])), success: true, meta: {} }),
-    });
-    return { sqlite, db: { prepare: (sql: string) => stmt(sql) } as unknown as D1Database };
-  }
+// The same subset of D1 the service uses, over real SQLite.
+function sqliteD1() {
+  const sqlite = new DatabaseSync!(':memory:');
+  sqlite.exec(readFileSync(new URL('../migrations/002_network_scoping.sql', import.meta.url), 'utf8'));
+  const stmt = (sql: string, params: unknown[] = []): unknown => ({
+    bind: (...p: unknown[]) => stmt(sql, p),
+    run: async () => ({ success: true, results: [], meta: sqlite.prepare(sql).run(...(params as never[])) }),
+    first: async () => sqlite.prepare(sql).get(...(params as never[])) ?? null,
+    all: async () => ({ results: sqlite.prepare(sql).all(...(params as never[])), success: true, meta: {} }),
+  });
+  return { sqlite, db: { prepare: (sql: string) => stmt(sql) } as unknown as D1Database };
+}
 
+describe.skipIf(!DatabaseSync)('D1 migration_status rows written before canonicalization', () => {
   // A row exactly as the old storeMigrationStatus('Fox.eth', …) wrote it.
   function withOldRow() {
     const { sqlite, db } = sqliteD1();
@@ -168,8 +202,58 @@ describe.skipIf(!DatabaseSync)('D1 migration_status rows written before canonica
     vi.restoreAllMocks();
   });
 
-  it('a name the namehash cannot hash is no row, not an error (the writer could never store one)', async () => {
+  it('a name the namehash cannot hash is no row, not an error', async () => {
     const { d1 } = withOldRow();
     await expect(d1.getMigrationStatus('bad:.eth')).resolves.toBeNull();
+  });
+});
+
+describe.skipIf(!DatabaseSync)('D1 rows for a name with a [hex] label', () => {
+  const insertMigration = 'INSERT INTO migration_status (network, id, name, status, last_updated) VALUES (?, ?, ?, ?, ?)';
+  const insertLevel = 'INSERT INTO registry_hierarchy (network, id, name, owner, resolver, level, root_domain_id, last_updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?)';
+
+  it('are stored and read under their own key', async () => {
+    const { db } = sqliteD1();
+    const d1 = new D1Service(db, 'mainnet');
+    await d1.storeMigrationStatus('fox.eth', 'migrated', { owner: OWNER });
+    await d1.storeMigrationStatus(ENCODED_NAME, 'native', { owner: ZERO });
+    expect(await d1.getMigrationStatus('fox.eth')).toMatchObject({ name: 'fox.eth', status: 'migrated', owner: OWNER });
+    expect(await d1.getMigrationStatus(ENCODED_NAME)).toMatchObject({ id: ENCODED_NODE, name: ENCODED_NAME, status: 'native' });
+  });
+
+  it('a migration_status row is served only to the name stored in it', async () => {
+    const { sqlite, db } = sqliteD1();
+    sqlite.prepare(insertMigration).run('mainnet', namehash('fox.eth'), ENCODED_NAME, 'native', Date.now());
+    expect(await new D1Service(db, 'mainnet').getMigrationStatus('fox.eth')).toBeNull();
+  });
+
+  it('hierarchy rows are served only for the name and its parents', async () => {
+    const { sqlite, db } = sqliteD1();
+    const root = namehash('fox.eth');
+    sqlite.prepare(insertLevel).run('mainnet', namehash('eth'), 'eth', ZERO, ZERO, 1, root, Date.now());
+    sqlite.prepare(insertLevel).run('mainnet', root, ENCODED_NAME, OWNER, ZERO, 2, root, Date.now());
+    const rows = await new D1Service(db, 'mainnet').getHierarchy('fox.eth');
+    expect(rows.map((r) => r.name)).toEqual(['eth']);
+  });
+
+  it('migration 003 drops them and keeps every other row', () => {
+    const { sqlite } = sqliteD1();
+    const now = Date.now();
+    const insertDomain = 'INSERT INTO domains (network, id, name, label_name, labelhash, last_updated) VALUES (?, ?, ?, ?, ?, ?)';
+    sqlite.prepare(insertDomain).run('mainnet', namehash('fox.eth'), ENCODED_NAME, ENCODED, namehash('fox'), now);
+    sqlite.prepare(insertDomain).run('mainnet', namehash('bar.eth'), 'bar.eth', 'bar', namehash('bar'), now);
+    sqlite.prepare(insertMigration).run('mainnet', namehash('fox.eth'), ENCODED_NAME, 'native', now);
+    sqlite.prepare(insertMigration).run('sepolia', namehash('fox.eth'), 'fox.eth', 'migrated', now);
+    const encodedRoot = namehash('sub.fox.eth');
+    sqlite.prepare(insertLevel).run('mainnet', namehash('eth'), 'eth', ZERO, ZERO, 1, encodedRoot, now);
+    sqlite.prepare(insertLevel).run('mainnet', namehash('fox.eth'), ENCODED_NAME, ZERO, ZERO, 2, encodedRoot, now);
+    sqlite.prepare(insertLevel).run('mainnet', encodedRoot, `sub.${ENCODED_NAME}`, OWNER, ZERO, 3, encodedRoot, now);
+    sqlite.prepare(insertLevel).run('sepolia', namehash('eth'), 'eth', ZERO, ZERO, 1, encodedRoot, now);
+
+    sqlite.exec(readFileSync(new URL('../migrations/003_literal_label_keys.sql', import.meta.url), 'utf8'));
+
+    expect(sqlite.prepare('SELECT name FROM domains').all()).toEqual([{ name: 'bar.eth' }]);
+    expect(sqlite.prepare('SELECT network, name FROM migration_status').all()).toEqual([{ network: 'sepolia', name: 'fox.eth' }]);
+    expect(sqlite.prepare('SELECT network, name FROM registry_hierarchy').all()).toEqual([{ network: 'sepolia', name: 'eth' }]);
   });
 });

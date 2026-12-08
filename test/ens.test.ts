@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
+import { concat, keccak256, stringToBytes, zeroHash } from 'viem';
 import {
   namehash,
   labelhash,
+  literalNamehash,
+  literalLabelhash,
   normalize,
   getLabel,
   getParent,
@@ -232,5 +235,21 @@ describe('ENS Utilities', () => {
       // Combined characters should be counted properly
       expect(getSegmentLength('é.eth')).toBe(1); // é as single character
     });
+  });
+});
+
+describe('literalNamehash and literalLabelhash', () => {
+  const ENCODED = `[${labelhash('fox').slice(2)}]`;
+
+  it('match namehash and labelhash for a normalized name', () => {
+    expect(literalNamehash('sub.fox.eth')).toBe(namehash('sub.fox.eth'));
+    expect(literalLabelhash('fox')).toBe(labelhash('fox'));
+    expect(literalNamehash('')).toBe(zeroHash);
+  });
+
+  it('hash a [hex] label as its own text', () => {
+    const own = keccak256(stringToBytes(ENCODED));
+    expect(literalLabelhash(ENCODED)).toBe(own);
+    expect(literalNamehash(`${ENCODED}.eth`)).toBe(keccak256(concat([namehash('eth'), own])));
   });
 });

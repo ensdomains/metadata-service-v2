@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from 'vitest';
-import { namehash } from 'viem/ens';
+import { labelhash, namehash } from 'viem/ens';
 
 // Mock rasterize service to avoid WASM import issues in Vite (same as index.test.ts)
 vi.mock('../src/services/rasterize', () => ({
@@ -68,6 +68,26 @@ describe('checkExpiry verdict cache', () => {
     await expect(svc.checkExpiry('fox.eth')).resolves.toBeUndefined();
     await expect(svc.checkExpiry('FOX.eth')).resolves.toBeUndefined();
     expect(getV2Registration).toHaveBeenCalledTimes(1);
+  });
+
+  it("keys a [hex] label's verdict by its own text", async () => {
+    const getV2Registration = vi.fn().mockResolvedValue(registeredUntil(nowSec() + 365 * DAY_SEC));
+    const svc = makeService('sepolia', v2Chain(getV2Registration));
+
+    await expect(svc.checkExpiry('fox.eth')).resolves.toBeUndefined();
+    await expect(svc.checkExpiry(`[${labelhash('fox').slice(2)}].eth`)).resolves.toBeUndefined();
+    expect(getV2Registration).toHaveBeenCalledTimes(2);
+  });
+
+  it("keys a token route's verdict by the token's node and reads v2 with its labelhash", async () => {
+    const getV2Registration = vi.fn().mockResolvedValue(registeredUntil(nowSec() + 365 * DAY_SEC));
+    const svc = makeService('sepolia', v2Chain(getV2Registration));
+    const encodedName = `[${labelhash('fox').slice(2)}].eth`;
+
+    await expect(svc.checkExpiry(encodedName, labelhash('fox'))).resolves.toBeUndefined();
+    await expect(svc.checkExpiry('fox.eth')).resolves.toBeUndefined();
+    expect(getV2Registration).toHaveBeenCalledTimes(1);
+    expect(getV2Registration).toHaveBeenCalledWith('sepolia', encodedName, labelhash('fox'));
   });
 
   it('caches the v1 registrar verdict too (network without v2)', async () => {

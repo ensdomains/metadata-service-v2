@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createPublicClient, custom, decodeFunctionData, encodeFunctionResult } from 'viem';
+import { createPublicClient, custom, decodeFunctionData, encodeFunctionResult, keccak256, stringToBytes } from 'viem';
 import { sepolia } from 'viem/chains';
 import { BlockchainService, REGISTRY_V2_ABI } from '../src/services/blockchain';
 import { MetadataService, DomainExpiredError } from '../src/services/metadata';
@@ -89,6 +89,17 @@ function makeBlockchainService(): BlockchainService {
   return svc;
 }
 
+// A label written as `[hex]`, where the hex is a registered label's hash.
+const encoded = (label: string) => `[${labelhash(label).slice(2)}]`;
+
+describe('v2 ETHRegistry reads hash a [hex] label as written', () => {
+  it("reads the [hex] label's own entry", async () => {
+    const svc = makeBlockchainService();
+    expect(await svc.isUnmigratedName('sepolia', `${encoded('fox')}.eth`)).toBe(true);
+    expect(await svc.getV2Registration('sepolia', `${encoded('fox')}.eth`)).toMatchObject({ status: 0, expiry: 0n });
+  });
+});
+
 describe('v2 ETHRegistry reads vs request-name casing', () => {
   it('sanity: viem labelhash is case-sensitive', () => {
     expect(labelhash('Fox')).not.toBe(labelhash('fox'));
@@ -166,5 +177,19 @@ describe('checkExpiry 410 gate vs request-name casing', () => {
     const getExpiry = (svc as unknown as { blockchain: { getExpiry: ReturnType<typeof vi.fn> } }).blockchain.getExpiry;
     // The registrar must have been queried with the canonical label's tokenId.
     expect(getExpiry.mock.calls[0]?.[1]).toBe(labelhash('deadname'));
+  });
+});
+
+describe('checkExpiry hashes a [hex] label as written', () => {
+  it("reads the registrar with the [hex] label's own hash", async () => {
+    const svc = makeMainnetService();
+    await expect(svc.checkExpiry(`${encoded('deadname')}.eth`)).resolves.toBeUndefined();
+    const getExpiry = (svc as unknown as { blockchain: { getExpiry: ReturnType<typeof vi.fn> } }).blockchain.getExpiry;
+    expect(getExpiry.mock.calls[0]?.[1]).toBe(keccak256(stringToBytes(encoded('deadname'))));
+  });
+
+  it("reads the registrar with a token's own labelhash when a token route passes it", async () => {
+    const svc = makeMainnetService();
+    await expect(svc.checkExpiry(`${encoded('deadname')}.eth`, labelhash('deadname'))).rejects.toBeInstanceOf(DomainExpiredError);
   });
 });

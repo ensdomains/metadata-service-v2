@@ -12,7 +12,7 @@ import {
 import { ccipBudgetedHttp, guardedCcipRequest } from './ccip-request';
 import { NETWORKS, SUPPORTED_NETWORKS, type NetworkName, type V1Contracts, type V2Contracts } from '../config/networks';
 import type { NetworkConfig } from '../types';
-import { namehash, labelhash, canonicalizeName, dnsEncodeName, eth2ldLabel, isEmptyAddress } from '../utils/ens';
+import { namehash, literalLabelhash, canonicalizeName, dnsEncodeName, eth2ldLabel, isEmptyAddress } from '../utils/ens';
 import { RequestDeadlineError, UpstreamError } from './errors';
 import {
   beginRpcAttempt,
@@ -670,7 +670,7 @@ export class BlockchainService {
     try {
       const { result: status } = await this.executeWithFallback(network, async (client) => {
         const ethRegistry = getContract({ address: registries.eth, abi: REGISTRY_V2_ABI, client });
-        return await ethRegistry.read.getStatus([BigInt(labelhash(label))]) as number;
+        return await ethRegistry.read.getStatus([BigInt(literalLabelhash(label))]) as number;
       }, { markEndpointFailures: true });
       // Only REGISTERED(2) is truly on v2; AVAILABLE(0)/RESERVED(1) → unmigrated.
       return Number(status) !== 2;
@@ -690,6 +690,7 @@ export class BlockchainService {
   async getV2Registration(
     network: NetworkName,
     name: string,
+    labelhash?: `0x${string}`,
   ): Promise<{ status: number; expiry: bigint; owner: string } | null> {
     const registries = await this.getV2Registries(network);
     if (!registries) return null;
@@ -705,7 +706,7 @@ export class BlockchainService {
       // verified against the live sepolia deployment).
       const { result: state } = await this.executeWithFallback(network, async (client) => {
         const ethRegistry = getContract({ address: registries.eth, abi: REGISTRY_V2_ABI, client });
-        return await ethRegistry.read.getState([BigInt(labelhash(label))]) as {
+        return await ethRegistry.read.getState([BigInt(labelhash ?? literalLabelhash(label))]) as {
           status: number; expiry: bigint; latestOwner: string;
         };
       }, { markEndpointFailures: true });

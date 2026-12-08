@@ -58,7 +58,11 @@ describe('MetadataService.resolveTokenId validates the token id format', () => {
   it.each(['0', '123', '0001', '1'.repeat(78), (2n ** 256n - 1n).toString(), '0xdeadBEEF', '0XABC', `0x${'f'.repeat(64)}`])('accepts %j (fails later, not on format)', async (tokenId) => {
     const indexer = { getDomainByNamehash: vi.fn().mockResolvedValue({ domain: { name: 'fox.eth' } }) };
     (svc as unknown as { indexerV2: unknown }).indexerV2 = indexer;
-    await expect(svc.resolveTokenId('mainnet', REGISTRAR, tokenId)).resolves.toEqual({ name: 'fox.eth', registryType: 'registry' });
+    await expect(svc.resolveTokenId('mainnet', REGISTRAR, tokenId)).resolves.toEqual({
+      name: 'fox.eth',
+      registryType: 'registry',
+      labelhash: `0x${BigInt(tokenId).toString(16).padStart(64, '0')}`,
+    });
   });
 });
 

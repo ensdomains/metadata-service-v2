@@ -26,7 +26,7 @@
 // Memory: a key is a namehash however long the name the caller sent, so the
 // cache holds at most EXPIRY_VERDICT_MAX_ENTRIES entries of fixed size.
 
-import { namehash } from "viem/ens";
+import { literalNamehash } from "../utils/ens";
 
 /** Longest a verdict is reused without re-reading the chain. */
 export const EXPIRY_VERDICT_TTL_MS = 5 * 60 * 1000;
@@ -34,13 +34,13 @@ export const EXPIRY_VERDICT_TTL_MS = 5 * 60 * 1000;
 export const EXPIRY_VERDICT_MAX_ENTRIES = 10_000;
 
 /**
- * The cache key of a canonical name: its namehash, built from the same viem
- * labelhash checkExpiry reads the chain with. (ensjs's namehash, re-exported
+ * The cache key of a canonical name: its namehash, built from the same
+ * literalLabelhash checkExpiry reads the chain with for a name. (ensjs's namehash, re-exported
  * by utils/ens, normalizes each label first, which throws on names the gate
  * still has to check and can hash a different label than the one read.)
  */
 export function expiryVerdictKey(canonicalName: string): string {
-  return namehash(canonicalName);
+  return literalNamehash(canonicalName);
 }
 
 export class ExpiryVerdictCache {
