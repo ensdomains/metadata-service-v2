@@ -674,9 +674,13 @@ export class BlockchainService {
     const root = registries.root.toLowerCase();
 
     const labels: string[] = [];
+    // A registry seen twice is a parent cycle, which never reaches the root.
+    const visited = new Set<string>();
     let current = registry.toLowerCase() as `0x${string}`;
     for (let depth = 0; depth <= MAX_NAME_LABELS; depth++) {
       if (current === root) return labels.join('.');
+      if (visited.has(current)) return null;
+      visited.add(current);
       const { result: step } = await this.executeWithFallback(network, async (client) => {
         let parent: `0x${string}`;
         let label: string;

@@ -102,7 +102,23 @@ describe('BlockchainService.findCanonicalRegistryName', () => {
       [A]: { parent: [B, 'a'] as [string, string], subregistries: { b: B } },
       [B]: { parent: [A, 'b'] as [string, string], subregistries: { a: A } },
     };
-    expect(await makeService(chain).findCanonicalRegistryName('sepolia', A)).toBeNull();
+    const svc = makeService(chain);
+    expect(await svc.findCanonicalRegistryName('sepolia', A)).toBeNull();
+    // Stops at the first repeated registry: A -> B -> A, one step each.
+    expect(svc.executeWithFallback).toHaveBeenCalledTimes(2);
+  });
+
+  it('is null for a chain deeper than a name can have labels', async () => {
+    // r0 -> r1 -> ... -> r40, each a distinct registry, none of them the root.
+    const reg = (i: number) => `0x${(0x9000 + i).toString(16).padStart(40, '0')}`;
+    const chain: Record<string, Registry> = {};
+    for (let i = 0; i < 40; i++) {
+      chain[reg(i)] = { ...chain[reg(i)], parent: [reg(i + 1), `l${i}`] };
+      chain[reg(i + 1)] = { ...chain[reg(i + 1)], subregistries: { [`l${i}`]: reg(i) } };
+    }
+    const svc = makeService(chain);
+    expect(await svc.findCanonicalRegistryName('sepolia', reg(0))).toBeNull();
+    expect(svc.executeWithFallback).toHaveBeenCalledTimes(33);
   });
 
   it('throws UpstreamError when the chain cannot be read', async () => {
