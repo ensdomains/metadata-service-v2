@@ -94,21 +94,21 @@ describe('IndexerService — v2 (zigens) dialect', () => {
     const CANONICAL = '0x5a95ee1dc2a184b02af4e3b4deae1b95aacbf29f651487d77e4a9b3c00000000';
 
     it('queries domains(where: { tokenId }) with the lowercased exact id first', async () => {
-      nextResponse = { registry: { name: 'eth' }, domains: [{ id: 'fox.eth', name: 'fox.eth', labelName: 'fox' }] };
+      nextResponse = { domains: [{ id: 'fox.eth', name: 'fox.eth', labelName: 'fox' }] };
       const mixedCase = ('0x' + VERSIONED.slice(2).toUpperCase()) as `0x${string}`;
-      const { domain } = await makeV2().getDomainByTokenId(mixedCase, REGISTRY);
+      const { domain } = await makeV2().getDomainByTokenId(mixedCase, REGISTRY, 'eth');
 
       expect(domain?.name).toBe('fox.eth');
       expect(requests).toHaveLength(1);
       expect(requests[0].document).toContain('tokenId: $id');
-      // The registry's name comes in the same query as the rows.
-      expect(requests[0].document).toContain('registry(address: $registry)');
+      // The registry's name is the caller's, never the indexer's.
+      expect(requests[0].document).not.toContain('registry(address');
       expect(requests[0].variables).toEqual({ id: VERSIONED, registry: REGISTRY });
     });
 
     it('falls back to the canonicalId filter (version bits zeroed) on an exact-id miss', async () => {
       nextResponse = { domains: [] };
-      await makeV2().getDomainByTokenId(VERSIONED, REGISTRY);
+      await makeV2().getDomainByTokenId(VERSIONED, REGISTRY, 'eth');
 
       expect(requests).toHaveLength(2);
       expect(requests[1].document).toContain('canonicalId: $id');
@@ -132,7 +132,7 @@ describe('IndexerService — v2 (zigens) dialect', () => {
       });
 
       const svc = makeV2();
-      const first = await svc.getDomainByTokenId(VERSIONED, REGISTRY);
+      const first = await svc.getDomainByTokenId(VERSIONED, REGISTRY, 'eth');
       expect(first.domain).toBeNull(); // no throw — clean miss, callers keep pre-filter behavior
 
       // Both filters probed (2 primary attempts each: retry-once semantics)…
@@ -140,7 +140,7 @@ describe('IndexerService — v2 (zigens) dialect', () => {
       expect(probed).toBeGreaterThan(0);
 
       // …and remembered as unsupported: the next lookup issues NO requests.
-      const second = await svc.getDomainByTokenId(VERSIONED, REGISTRY);
+      const second = await svc.getDomainByTokenId(VERSIONED, REGISTRY, 'eth');
       expect(second.domain).toBeNull();
       expect(requests).toHaveLength(probed);
     });
@@ -152,19 +152,19 @@ describe('IndexerService — v2 (zigens) dialect', () => {
         },
       });
 
-      const { domain } = await makeV2().getDomainByTokenId(VERSIONED, REGISTRY);
+      const { domain } = await makeV2().getDomainByTokenId(VERSIONED, REGISTRY, 'eth');
       expect(domain).toBeNull();
     });
 
     it('still throws UpstreamError on a genuine outage (transport failure)', async () => {
       nextError = new Error('fetch failed: ECONNREFUSED');
 
-      await expect(makeV2().getDomainByTokenId(VERSIONED, REGISTRY)).rejects.toThrow('ensnode request failed');
+      await expect(makeV2().getDomainByTokenId(VERSIONED, REGISTRY, 'eth')).rejects.toThrow('ensnode request failed');
     });
 
     it('scopes both filters to the registry, lowercased (the same id is in every registry with the label)', async () => {
       nextResponse = { domains: [] };
-      await makeV2().getDomainByTokenId(VERSIONED, '0x657EA849311d3D5823348ddEd7C2AaAFb3EDE09E');
+      await makeV2().getDomainByTokenId(VERSIONED, '0x657EA849311d3D5823348ddEd7C2AaAFb3EDE09E', 'eth');
 
       expect(requests).toHaveLength(2);
       for (const request of requests) {
@@ -175,13 +175,12 @@ describe('IndexerService — v2 (zigens) dialect', () => {
 
     describe('a registry several names point at (aliases)', () => {
       const SHARED = '0xb40c4f85b9a7e4b57669c979c16132898a13bedd';
-      const named = (registryName: string, ...rows: object[]) => ({ registry: { name: registryName }, domains: rows });
       const alias = { id: 'a', name: 'rin.support.shopa.eth', labelName: 'rin' };
       const canonical = { id: 'b', name: 'rin.support.vendor.eth', labelName: 'rin' };
 
       it("serves the registry's own name when an alias row comes first", async () => {
-        queued.push(named('support.vendor.eth', alias), { domains: [canonical] });
-        const { domain } = await makeV2().getDomainByTokenId(VERSIONED, SHARED);
+        queued.push({ domains: [alias] }, { domains: [canonical] });
+        const { domain } = await makeV2().getDomainByTokenId(VERSIONED, SHARED, 'support.vendor.eth');
 
         expect(domain?.name).toBe('rin.support.vendor.eth');
         expect(requests).toHaveLength(2);
@@ -190,54 +189,38 @@ describe('IndexerService — v2 (zigens) dialect', () => {
       });
 
       it('asks once when the first row already carries that name', async () => {
-        nextResponse = named('support.vendor.eth', canonical);
-        await makeV2().getDomainByTokenId(VERSIONED, SHARED);
+        nextResponse = { domains: [canonical] };
+        await makeV2().getDomainByTokenId(VERSIONED, SHARED, 'support.vendor.eth');
         expect(requests).toHaveLength(1);
       });
 
       it('is a miss when no row carries that name', async () => {
-        queued.push(named('support.vendor.eth', alias), { domains: [] }, named('support.vendor.eth', alias), { domains: [] });
-        const { domain } = await makeV2().getDomainByTokenId(VERSIONED, SHARED);
+        queued.push({ domains: [alias] }, { domains: [] }, { domains: [alias] }, { domains: [] });
+        const { domain } = await makeV2().getDomainByTokenId(VERSIONED, SHARED, 'support.vendor.eth');
 
         expect(domain).toBeNull();
         expect(requests).toHaveLength(4); // per filter: the first row, then the name
       });
-
-      it('names a moved registry by where it is now: the name is read with the rows, not cached', async () => {
-        // Moved from support.vendor.eth to vendor2.eth; its old path is still an alias row.
-        const moved = { id: 'c', name: 'rin.vendor2.eth', labelName: 'rin' };
-        queued.push(named('vendor2.eth', canonical), { domains: [moved] });
-        const { domain } = await makeV2().getDomainByTokenId(VERSIONED, SHARED);
-
-        expect(domain?.name).toBe('rin.vendor2.eth');
-        expect(requests[1].variables.name).toBe('rin.vendor2.eth');
-      });
-    });
-
-    it('is a miss when the indexer knows no registry at the address, whatever rows come back', async () => {
-      nextResponse = { registry: null, domains: [{ id: 'fox.eth', name: 'fox.eth', labelName: 'fox' }] };
-      const { domain } = await makeV2().getDomainByTokenId(VERSIONED, REGISTRY);
-      expect(domain).toBeNull();
     });
 
     it("takes the bare label as the root registry's names", async () => {
-      nextResponse = { registry: { name: '' }, domains: [{ id: 'eth', name: 'eth', labelName: 'eth' }] };
+      nextResponse = { domains: [{ id: 'eth', name: 'eth', labelName: 'eth' }] };
       const root = '0x9703dbd26dab89504490994138cf2c575251a9ce';
-      const { domain } = await makeV2().getDomainByTokenId(VERSIONED, root);
+      const { domain } = await makeV2().getDomainByTokenId(VERSIONED, root, '');
 
       expect(domain?.name).toBe('eth');
       expect(requests).toHaveLength(1);
     });
 
     it('is a miss for a row without a label name (nothing to check its name against)', async () => {
-      nextResponse = { registry: { name: 'eth' }, domains: [{ id: 'x', name: 'x.eth', labelName: null }] };
-      const { domain } = await makeV2().getDomainByTokenId(VERSIONED, REGISTRY);
+      nextResponse = { domains: [{ id: 'x', name: 'x.eth', labelName: null }] };
+      const { domain } = await makeV2().getDomainByTokenId(VERSIONED, REGISTRY, 'eth');
       expect(domain).toBeNull();
     });
 
     it('is a no-op on the v1 dialect (the subgraph has no v2 tokens)', async () => {
       const v1 = new IndexerService({ primaryEndpoint: 'https://subgraph.test', apiVersion: 'v1' });
-      const { domain } = await v1.getDomainByTokenId(VERSIONED, REGISTRY);
+      const { domain } = await v1.getDomainByTokenId(VERSIONED, REGISTRY, 'eth');
 
       expect(domain).toBeNull();
       expect(requests).toHaveLength(0);

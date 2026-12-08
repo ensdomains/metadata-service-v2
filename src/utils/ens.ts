@@ -1,6 +1,6 @@
 import { namehash } from "@ensdomains/ensjs/utils";
 import { ens_normalize as normalize } from "@adraffy/ens-normalize";
-import { keccak256, numberToHex, pad, toHex } from "viem";
+import { hexToBytes, keccak256, numberToHex, pad, toHex } from "viem";
 import { packetToBytes, labelhash, namehash as namehashAsGiven } from "viem/ens";
 
 // Type declaration for Intl.Segmenter
@@ -228,6 +228,36 @@ function canonicalizeLabel(label: string): string {
  */
 export function dnsEncodeName(name: string): `0x${string}` {
   return toHex(packetToBytes(name));
+}
+
+/**
+ * The dotted name of a DNS-encoded one ('' for the root, `0x00`), or null when
+ * it is malformed: no terminator, bytes past it, a label that is not UTF-8 or
+ * holds a dot. Empty input (`0x`) is null too.
+ */
+export function dnsDecodeName(encoded: `0x${string}`): string | null {
+  const bytes = hexToBytes(encoded);
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const labels: string[] = [];
+  let offset = 0;
+  while (offset < bytes.length) {
+    const length = bytes[offset];
+    if (length === 0) {
+      return offset === bytes.length - 1 ? labels.join('.') : null;
+    }
+    const end = offset + 1 + length;
+    if (end > bytes.length) return null;
+    let label: string;
+    try {
+      label = decoder.decode(bytes.subarray(offset + 1, end));
+    } catch {
+      return null;
+    }
+    if (label.includes('.')) return null;
+    labels.push(label);
+    offset = end;
+  }
+  return null;
 }
 
 // Validate ENS name format
