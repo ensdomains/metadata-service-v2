@@ -11,19 +11,23 @@ const NAME = `${ENCODED}.eth`;
 const NODE = keccak256(concat([namehash('eth'), keccak256(stringToBytes(ENCODED))]));
 const ZERO = '0x0000000000000000000000000000000000000000';
 
-describe('name lookups hash a [hex] label as written', () => {
+describe('name lookups for a [hex] label', () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
-  it('the v1 indexer queries the name by its own node', async () => {
+  it.each([
+    ['another name', 'fox.eth', null],
+    ['the name itself', NAME, NAME],
+  ])('the v1 indexer serves a row only when it carries the name (row for %s)', async (_, rowName, expected) => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const indexer = new IndexerService({ primaryEndpoint: 'https://ensnode-v1.test/subgraph', apiVersion: 'v1' });
-    const query = vi.fn().mockResolvedValue({ data: { domain: null, domains: [] }, usedFallback: false });
+    const row = { name: rowName, isMigrated: false };
+    const query = vi.fn().mockResolvedValue({ data: { domain: row }, usedFallback: false });
     (indexer as unknown as { executeQuery: typeof query }).executeQuery = query;
 
-    await indexer.getDomain(NAME);
-    await indexer.getDomains([NAME]);
-    expect(query.mock.calls[0][1]).toEqual({ name: NODE });
-    expect(query.mock.calls[1][1]).toMatchObject({ ids: [NODE] });
+    expect((await indexer.getDomain(NAME)).domain?.name ?? null).toBe(expected);
+    expect((await indexer.getMigrationStatus(NAME)).status?.name ?? null).toBe(expected);
+    expect((await indexer.getHierarchy(NAME)).hierarchy?.name ?? null).toBe(expected);
+    expect(query.mock.calls[0][1]).toEqual({ name: namehash('fox.eth') });
   });
 
   it('the chain fallback reads the v1 registry and registrar with its own hashes', async () => {

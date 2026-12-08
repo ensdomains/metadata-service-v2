@@ -1,5 +1,5 @@
 import { GraphQLClient } from "graphql-request";
-import { canonicalTokenId, canonicalizeName, literalNamehash } from "../utils/ens";
+import { canonicalTokenId, canonicalizeName, namehash } from "../utils/ens";
 import { RequestDeadlineError, UpstreamError } from "./errors";
 import { timeLeftForAttempt } from "./request-budget";
 
@@ -438,7 +438,14 @@ export class IndexerService {
     if (this.apiVersion === 'v2') {
       return name.toLowerCase();
     }
-    return literalNamehash(canonicalizeName(name));
+    return namehash(name.toLowerCase());
+  }
+
+  // A v1 id reads a `[hash]` label as that hash, so for such a name a row
+  // answers only if it carries the name.
+  private ownRow<T extends { name?: string | null }>(row: T | null, name: string): T | null {
+    if (this.apiVersion === 'v2' || !row || !name.includes('[')) return row;
+    return row.name && canonicalizeName(row.name) === canonicalizeName(name) ? row : null;
   }
 
   // Execute a GraphQL query. A transport/timeout/GraphQL failure is retried once
@@ -507,7 +514,7 @@ export class IndexerService {
       domain: IndexerDomain | null;
     }>(query, { name: id }, 'domain');
 
-    return { domain: data.domain, usedFallback };
+    return { domain: this.ownRow(data.domain, name), usedFallback };
   }
 
   // Get domain by pre-computed namehash (for tokenId lookups). Works on BOTH
@@ -693,7 +700,7 @@ export class IndexerService {
       return { domains: data.domains, usedFallback };
     }
 
-    const nameHashes = names.map((name) => literalNamehash(canonicalizeName(name)));
+    const nameHashes = names.map((name) => namehash(name.toLowerCase()));
     const { data, usedFallback } = await this.executeQuery<{
       domains: IndexerDomain[];
     }>(V1_GET_DOMAINS, { ids: nameHashes, first: nameHashes.length }, 'domains');
@@ -711,7 +718,7 @@ export class IndexerService {
       domain: IndexerMigrationStatus | null;
     }>(query, { id }, 'domain');
 
-    return { status: data.domain, usedFallback };
+    return { status: this.ownRow(data.domain, name), usedFallback };
   }
 
   // Get domain hierarchy
@@ -725,7 +732,7 @@ export class IndexerService {
       domain: IndexerHierarchyItem | null;
     }>(query, { id }, 'domain');
 
-    return { hierarchy: data.domain, usedFallback };
+    return { hierarchy: this.ownRow(data.domain, name), usedFallback };
   }
 
   // Health check
