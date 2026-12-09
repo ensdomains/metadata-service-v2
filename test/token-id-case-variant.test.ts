@@ -14,14 +14,9 @@ import { BlockchainService, CONTRACTS } from '../src/services/blockchain';
 import { AvatarService } from '../src/services/avatar';
 import { UpstreamError } from '../src/services/errors';
 
-// Immunefi #97088 (WEB-2227). The NameWrapper token of OpenSea.eth (a label
-// registered before normalization, so its own node) resolves to the name as
-// registered, OpenSea.eth. The token-id routes then looked that name up by its
-// canonical form: the metadata cache key, the indexer's by-name lookup and the
-// expiry check all turned it into opensea.eth, so the token was described as
-// the real name, with its card, link and expiry. Such a token must be masked
-// as its own token id, with its own expiry, and never share opensea.eth's
-// entries.
+// A token whose label was registered before normalization (OpenSea.eth) is its
+// own node. The token-id routes describe it as its own masked token id, with
+// its own expiry, cache entry and D1 row, apart from opensea.eth.
 
 const NOW = Date.parse('2026-11-20T00:00:00Z');
 const at = (iso: string) => Math.floor(Date.parse(iso) / 1000);
