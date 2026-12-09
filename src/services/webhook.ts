@@ -27,6 +27,7 @@ function isOverNameLimits(name: string): boolean {
 import type { StorageManager } from '../utils/storage';
 import { readRequestBodyCapped } from '../utils/request-body';
 import { SUPPORTED_NETWORKS } from '../config/networks';
+import { buildCacheKey as buildMetadataCacheKey } from './metadata-cache';
 
 // Webhook payload: a flat ENS name-change event. (Wire shape originated with
 // zigens' WebhookManager.buildPayload; kept stable for any sender.)
@@ -279,7 +280,7 @@ export class WebhookService {
         await this.invalidateExpiryCaches();
       }
 
-      // Endpoint-level metadata cache (meta:{network}:{registryType}:{name}).
+      // Endpoint-level metadata cache (meta:{version}:{network}:{registryType}:{name}).
       await this.invalidateMetadataCache(domainName);
 
       // Image caches (KV SVG + R2 avatar/SVG).
@@ -293,8 +294,8 @@ export class WebhookService {
   }
 
   // Invalidate endpoint-level metadata cache entries for a domain. Metadata keys
-  // are fully deterministic (`meta:{network}:{registryType}:{name}` — see
-  // metadata-cache.ts buildCacheKey), so delete the exact key set directly.
+  // are fully deterministic (`meta:{version}:{network}:{registryType}:{name}`,
+  // built by metadata-cache.ts buildCacheKey), so delete the exact key set directly.
   // NEVER list the whole `meta:` namespace here: KV list() returns at most 1000
   // keys per page, so a listing-based purge silently misses entries once the
   // namespace outgrows a page (which production traffic does almost immediately).
@@ -303,7 +304,7 @@ export class WebhookService {
     try {
       const keys = SUPPORTED_NETWORKS.flatMap((network) =>
         (['registry', 'namewrapper'] as const).map(
-          (registryType) => `meta:${network}:${registryType}:${domainName}`,
+          (registryType) => buildMetadataCacheKey(network, registryType, domainName),
         ),
       );
       await Promise.all(keys.map((k) => this.metadataCacheKv!.delete(k)));
