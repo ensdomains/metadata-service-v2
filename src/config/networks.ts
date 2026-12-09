@@ -150,7 +150,9 @@ export const NETWORKS = {
     },
     // ENS v2 (Sepolia) — 2026-12-07 deployment (contracts-v2 deployments/sepolia/addresses.md
     // @ a42d8f2; UniversalHelper.ROOT_REGISTRY() live-verified 2026-12-09). These rot on every
-    // silent redeploy; runtime UR discovery is authoritative, these are last-known.
+    // silent redeploy. rootRegistry/ethRegistry are last-known (runtime UR discovery is
+    // authoritative); universalHelper is NOT discovered and is used as-is, so it must be
+    // updated by hand on every redeploy (a stale helper silently returns wrong subname owners).
     v2: {
       rootRegistry: '0x256E2630f8d137066320Be9c5cD8fa9766E428F0',  // live RootRegistry (last-known; discovered via UR at runtime)
       ethRegistry: '0x8883AD83d864B980E4E59616064435a3E4e13Da0',   // live ETHRegistry (last-known; discovered via UR at runtime)
@@ -170,7 +172,7 @@ export const NETWORKS = {
       // registries. Used by BlockchainService (findResolver + registry
       // discovery) and AvatarService (avatar/header records).
       universalResolver: '0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe',
-      universalHelper: '0x11965C28990F0004Ee4BC83A00421Bd6E1B8e4f1', // UniversalHelper (2026-12-07 deployment)
+      universalHelper: '0x11965C28990F0004Ee4BC83A00421Bd6E1B8e4f1', // UniversalHelper (2026-12-07 deployment) — NOT self-healing, see above
       legacyRegistry: '0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e',
       legacyNameWrapper: '0x0635513f179D50A207757E05759CbD106d7dFcE8',
       legacyResolver: '0xE99638b40E4Fff0129D56f03b55b6bbC4BBE49b5',
