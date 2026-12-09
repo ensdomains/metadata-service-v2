@@ -35,14 +35,16 @@ import { MAX_UNQUEUED_RPC_ATTEMPTS, withRequestBudget } from '../src/services/re
 // REQUEST_DEADLINE_MS, spelled out so these tests exercise the behaviour.
 const DEADLINE_MS = 25_000;
 
-const PRIMARY = 'https://primary.rpc.example';
-const FALLBACK_1 = 'https://fallback-1.rpc.example';
-const FALLBACK_2 = 'https://fallback-2.rpc.example';
+// Written as viem fetches them: since 2.5x it normalizes the RPC URL (new URL),
+// which adds the root path's trailing slash, and stubFetch matches exactly.
+const PRIMARY = 'https://primary.rpc.example/';
+const FALLBACK_1 = 'https://fallback-1.rpc.example/';
+const FALLBACK_2 = 'https://fallback-2.rpc.example/';
 const env = {
   MAINNET_RPC_URL: PRIMARY,
   MAINNET_FALLBACK_RPC_1: FALLBACK_1,
   MAINNET_FALLBACK_RPC_2: FALLBACK_2,
-  SEPOLIA_RPC_URL: 'https://lone.rpc.example', // sepolia has no default fallbacks
+  SEPOLIA_RPC_URL: 'https://lone.rpc.example/', // sepolia has no default fallbacks
 };
 const NODE = `0x${'ab'.repeat(32)}`;
 const OWNER = '0x1111111111111111111111111111111111111111';
