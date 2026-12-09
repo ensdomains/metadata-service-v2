@@ -12,7 +12,7 @@ import {
 import { ccipBudgetedHttp, guardedCcipRequest } from './ccip-request';
 import { NETWORKS, SUPPORTED_NETWORKS, type NetworkName, type V1Contracts, type V2Contracts } from '../config/networks';
 import type { NetworkConfig } from '../types';
-import { namehash, labelhash, canonicalizeName, dnsEncodeName, eth2ldLabel, isEmptyAddress, type AsGivenOption } from '../utils/ens';
+import { namehash, labelhash, canonicalizeName, dnsEncodeName, dnsDecodeName, eth2ldLabel, isEmptyAddress, type AsGivenOption } from '../utils/ens';
 import { RequestDeadlineError, UpstreamError } from './errors';
 import {
   beginRpcAttempt,
@@ -232,12 +232,20 @@ export const UNIVERSAL_RESOLVER_V2_ABI = [
 
 // ENS v2 UniversalHelper — the registry walks the UR dropped. `findExactOwner`
 // replaces the UR's old `findOwner`: owner of exactly the DNS-encoded name (any
-// depth), zero when unowned.
+// depth), zero when unowned. `findCanonicalName` (also gone from the UR): the
+// DNS-encoded name a registry serves, empty when it has none.
 export const UNIVERSAL_HELPER_ABI = [
   {
     inputs: [{ name: 'name', type: 'bytes' }],
     name: 'findExactOwner',
     outputs: [{ name: '', type: 'address' }],
+    stateMutability: 'view',
+    type: 'function',
+  },
+  {
+    inputs: [{ name: 'registry', type: 'address' }],
+    name: 'findCanonicalName',
+    outputs: [{ name: '', type: 'bytes' }],
     stateMutability: 'view',
     type: 'function',
   },
@@ -641,6 +649,39 @@ export class BlockchainService {
     return this.v2RegistryCache.get(network)?.urServesV2
       ? ENS_V2_CONTRACTS[network].universalResolver as `0x${string}`
       : null;
+  }
+
+  /**
+   * The canonical name of the v2 registry at `registry`, from the
+   * UniversalHelper's findCanonicalName (contracts-v2 LibRegistry): it walks up
+   * by the registry's own getParent() and accepts each step only if the
+   * parent's getSubregistry(label) points back at the registry, up to the root
+   * registry. '' for the root itself. Null when the registry has no canonical
+   * name (no parent, a parent that does not point back, a registry moved away),
+   * when the call reverts (not a registry), or when the helper is not
+   * configured on the network.
+   *
+   * Several names can point their subregistry at one registry, so only this
+   * two-way check says which name a registry serves; the indexer's name for a
+   * registry is whichever name pointed at it first. Throws UpstreamError when
+   * the chain cannot be read. The walk calls registries the names chose, so it
+   * never marks an endpoint.
+   */
+  async findCanonicalRegistryName(network: NetworkName, registry: string): Promise<string | null> {
+    const helper = ENS_V2_CONTRACTS[network].universalHelper;
+    if (!helper.startsWith('0x')) return null;
+    const { result } = await this.executeWithFallback(network, async (client) => {
+      const helperContract = getContract({ address: helper as `0x${string}`, abi: UNIVERSAL_HELPER_ABI, client });
+      try {
+        return await helperContract.read.findCanonicalName([registry as `0x${string}`]) as `0x${string}`;
+      } catch (error) {
+        // A revert is the helper's answer (the address is not a registry), not
+        // an endpoint failure.
+        if (isRevert(error)) return null;
+        throw error;
+      }
+    });
+    return result ? dnsDecodeName(result) : null;
   }
 
   // Check ENS v2 migration status via ETHRegistry.getStatus()

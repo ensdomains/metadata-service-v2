@@ -521,7 +521,7 @@ export class MetadataService {
       registryType = 'registry';
       const hexId = tokenHex;
       try {
-        const { domain } = await this.indexerV2.getDomainByTokenId(hexId, addr);
+        const { domain } = await this.indexerV2.getDomainByTokenId(hexId, addr, 'eth');
         if (domain?.name) return { name: domain.name, registryType };
       } catch (error) {
         if (!(error instanceof UpstreamError)) throw error;
@@ -535,7 +535,7 @@ export class MetadataService {
       nameHash = hexId;
       ethRegistryToken = true;
     } else if (this.blockchain.isV2Configured(network)) {
-      return this.resolveV2RegistryToken(addr, contractAddress, tokenHex, tokenId);
+      return this.resolveV2RegistryToken(network, addr, contractAddress, tokenHex, tokenId);
     } else {
       throw new NotFoundError(`Unknown contract address: ${contractAddress}`);
     }
@@ -586,17 +586,20 @@ export class MetadataService {
    * - An address the indexer knows no registry at is a 404, as any other
    *   unknown contract (isRegistry caches the answer per isolate).
    * - A token is served under the registry's canonical name, never an alias,
-   *   with the name read in the token's own lookup: a registry moved under
-   *   another parent is named by where it is now (see
-   *   IndexerService.getDomainByTokenId).
+   *   read on-chain with each lookup (see
+   *   BlockchainService.findCanonicalRegistryName): a name that points its
+   *   subregistry at another name's registry does not rename its tokens, and a
+   *   registry moved under another parent is named by where it is now. A
+   *   registry with no canonical name is a 404.
    * - A token the registry does not hold, or one that is unreachable (orphaned
    *   by a subregistry repoint, an unregistered label or an expired ancestor,
    *   so it has no name to serve), is a 404.
    * - The root registry's tokens are top-level names (eth, DNS TLDs), which
    *   this service has no metadata or card for: a 404.
-   * - An indexer outage throws UpstreamError (a 503, not cached).
+   * - An indexer or RPC outage throws UpstreamError (a 503, not cached).
    */
   private async resolveV2RegistryToken(
+    network: NetworkName,
     addr: string,
     contractAddress: string,
     tokenHex: `0x${string}`,
@@ -605,7 +608,11 @@ export class MetadataService {
     if (!(await this.indexerV2.isRegistry(addr))) {
       throw new NotFoundError(`Unknown contract address: ${contractAddress}`);
     }
-    const { domain } = await this.indexerV2.getDomainByTokenId(tokenHex, addr);
+    const registryName = await this.blockchain.findCanonicalRegistryName(network, addr);
+    if (registryName === null) {
+      throw new NotFoundError(`Registry ${contractAddress} has no canonical name`);
+    }
+    const { domain } = await this.indexerV2.getDomainByTokenId(tokenHex, addr, registryName);
     if (!domain?.name) {
       throw new NotFoundError(`No domain found for tokenId ${tokenId}`);
     }

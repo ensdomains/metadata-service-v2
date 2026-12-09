@@ -8,10 +8,9 @@ import { timeLeftForAttempt } from "./request-budget";
 // lands, isolates pick it up within this window without a redeploy here).
 const ID_FILTER_RECHECK_MS = 10 * 60 * 1000;
 
-// How long an isRegistry answer is reused. Only whether the address is a
-// registry is kept, never its name (see findCanonicalDomain): a registry stays
-// one, so a hit is kept longer; a miss is kept briefly, so a registry deployed
-// since is recognized soon after the indexer sees it.
+// How long an isRegistry answer is reused. A registry stays one, so a hit is
+// kept longer; a miss is kept briefly, so a registry deployed since is
+// recognized soon after the indexer sees it.
 export const REGISTRY_KNOWN_TTL_MS = 60 * 60 * 1000;
 export const REGISTRY_UNKNOWN_TTL_MS = 5 * 60 * 1000;
 /** Most addresses remembered per indexer; the least recently used is dropped beyond it. */
@@ -212,12 +211,11 @@ const V2_GET_DOMAINS = `
 // in each subregistry with a `test` label). The default filter leaves out
 // unreachable domains (orphaned by a subregistry repoint, an unregistered
 // label or an expired ancestor), which have no name to serve, and
-// unnormalized ones. The first lookup also reads the registry's name, which
-// names the token (see findCanonicalDomain); the `name` variant then picks one
-// row by name among a registry's alias rows.
+// unnormalized ones. The `name` variant picks one row by name among a
+// registry's alias rows (see findCanonicalDomain).
 const v2GetDomainsByIdFilter = (filterField: 'tokenId' | 'canonicalId', byName = false) => `
   query GetDomainsBy_${filterField}${byName ? '_name' : ''}($id: String!, $registry: String!${byName ? ', $name: String!' : ''}) {
-${byName ? '' : '    registry(address: $registry) {\n      name\n    }\n'}    domains(first: 1, where: { registry: $registry, ${filterField}: $id${byName ? ', name: $name' : ''} }) {
+    domains(first: 1, where: { registry: $registry, ${filterField}: $id${byName ? ', name: $name' : ''} }) {
       id
       name
       labelName
@@ -526,8 +524,9 @@ export class IndexerService {
   }
 
   // Reverse-resolve a native v2 registry tokenId (versioned labelhash) to the
-  // domain the registry at `registry` holds under it, by the registry's
-  // canonical name (see findCanonicalDomain), via the zigens tokenId/canonicalId filters. v2
+  // domain the registry at `registry` holds under it, named under
+  // `registryName`, the registry's canonical name ('' for the root registry;
+  // see findCanonicalDomain), via the zigens tokenId/canonicalId filters. v2
   // dialect only — the v1 subgraph has no such tokens. Returns a clean null
   // when the deployed schema doesn't have the filters yet (they ship
   // separately, on the indexer side), so callers keep their pre-filter
@@ -535,13 +534,14 @@ export class IndexerService {
   async getDomainByTokenId(
     tokenId: `0x${string}`,
     registry: string,
+    registryName: string,
   ): Promise<{ domain: IndexerDomain | null; usedFallback: boolean }> {
     if (this.apiVersion !== 'v2') return { domain: null, usedFallback: false };
     const id = tokenId.toLowerCase();
     const registryAddress = registry.toLowerCase();
 
     // Exact current-version id first (the common marketplace case) …
-    const byToken = await this.findCanonicalDomain('tokenId', id, registryAddress);
+    const byToken = await this.findCanonicalDomain('tokenId', id, registryAddress, registryName);
     if (byToken.domain) return byToken;
 
     // … then the version-bits-zeroed form, which also matches ids from before a
@@ -550,6 +550,7 @@ export class IndexerService {
       'canonicalId',
       canonicalTokenId(id),
       registryAddress,
+      registryName,
     );
     return {
       domain: byCanonical.domain,
@@ -564,28 +565,25 @@ export class IndexerService {
    * all with the same registry and id, in namehash order: the first can be a
    * name someone else owns (on staging, a token of support.vendor.eth's
    * registry came first as rin.support.shopa.eth). The token's name is
-   * `<label>.<registry name>` (the bare label in the root registry). When the
+   * `<label>.<registryName>` (the bare label in the root registry). When the
    * first row is not that name, one more lookup asks for it; no such row means
-   * the token has no canonical name, a miss. So is a row without a label name,
-   * or one from a registry the indexer does not know.
+   * the token has no canonical name, a miss. So is a row without a label name.
    *
-   * The registry's name is read in the same query as the rows, never from a
-   * cache: a registry moved under another parent is renamed, and a name read
-   * earlier would pick its old path while that is still an alias row, or miss
-   * once it is gone.
+   * `registryName` comes from the caller, never from the indexer: the
+   * indexer names a registry after the first name that pointed at it, which
+   * anyone can do for any registry (see
+   * BlockchainService.findCanonicalRegistryName).
    */
   private async findCanonicalDomain(
     field: 'tokenId' | 'canonicalId',
     id: string,
     registry: string,
+    registryName: string,
   ): Promise<{ domain: IndexerDomain | null; usedFallback: boolean }> {
     const first = await this.queryDomainsByIdFilter(field, { id, registry }, V2_GET_DOMAINS_BY_ID[field]);
     const row = first.domain;
     if (!row) return first;
-    const registryName = first.registryName;
-    if (!row.labelName || typeof registryName !== 'string') {
-      return { domain: null, usedFallback: first.usedFallback };
-    }
+    if (!row.labelName) return { domain: null, usedFallback: first.usedFallback };
     const name = registryName ? `${row.labelName}.${registryName}` : row.labelName;
     if (row.name === name) return first;
     const canonical = await this.queryDomainsByIdFilter(
@@ -609,16 +607,15 @@ export class IndexerService {
     field: 'tokenId' | 'canonicalId',
     variables: { id: string; registry: string; name?: string },
     query: string,
-  ): Promise<{ domain: IndexerDomain | null; registryName?: string; usedFallback: boolean }> {
+  ): Promise<{ domain: IndexerDomain | null; usedFallback: boolean }> {
     if (Date.now() < this.idFilterUnsupportedUntil[field]) {
       return { domain: null, usedFallback: false };
     }
     try {
       const { data, usedFallback } = await this.executeQuery<{
         domains: IndexerDomain[];
-        registry?: { name: string } | null;
-      }>(query, variables);
-      return { domain: data.domains[0] ?? null, registryName: data.registry?.name, usedFallback };
+      }>(query, variables, 'domains');
+      return { domain: data.domains[0] ?? null, usedFallback };
     } catch (error) {
       if (error instanceof UpstreamError && isSchemaValidationError(error)) {
         this.idFilterUnsupportedUntil[field] = Date.now() + ID_FILTER_RECHECK_MS;
@@ -639,9 +636,7 @@ export class IndexerService {
    * per isolate (REGISTRY_KNOWN_TTL_MS for a registry, REGISTRY_UNKNOWN_TTL_MS
    * for none, at most REGISTRY_CACHE_MAX_ENTRIES addresses), so a request for
    * a random address costs one indexer query per isolate in that time rather
-   * than one each. Only that is cached: the registry's name, which changes when
-   * it moves, is read with each token lookup (see findCanonicalDomain). An
-   * outage throws UpstreamError and is not cached. False on the v1 dialect,
+   * than one each. An outage throws UpstreamError and is not cached. False on the v1 dialect,
    * and while the deployed schema has no registry(address) query.
    */
   async isRegistry(address: string): Promise<boolean> {

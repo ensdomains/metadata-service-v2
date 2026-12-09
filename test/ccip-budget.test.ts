@@ -122,14 +122,17 @@ describe('CCIP batch-gateway fan-out', () => {
   }, 120_000);
 });
 
-// viem follows OffchainLookup recursively with no depth limit: the callback
-// reverts with a new OffchainLookup, viem calls the gateway and then the
-// contract again, and so on. A turn costs one RPC eth_call plus a gateway fetch
-// of a few bytes, or no fetch at all when the lookup goes to the local batch
-// gateway with no queries (or with a query that lists no URLs), which neither
-// the byte allowance nor guardedCcipRequest ever sees. The stub fails every
-// fetch past SUBREQUEST_LIMIT, as the Workers runtime does, so an unbounded loop
+// viem follows OffchainLookup recursively: the callback reverts with a new
+// OffchainLookup, viem calls the gateway and then the contract again, and so
+// on. Since 2.5x viem stops one call after VIEM_CCIP_DEPTH nested lookups
+// (ccipReadLimit.depth, not exported), but nothing bounds the calls of one
+// request together. A turn costs one RPC eth_call plus a gateway fetch of a few
+// bytes, or no fetch at all when the lookup goes to the local batch gateway
+// with no queries (or with a query that lists no URLs), which neither the byte
+// allowance nor guardedCcipRequest ever sees. The stub fails every fetch past
+// SUBREQUEST_LIMIT, as the Workers runtime does, so an unbounded loop
 // terminates.
+const VIEM_CCIP_DEPTH = 4;
 describe('recursive OffchainLookup', () => {
   const SUBREQUEST_LIMIT = 1000;
   const LOOPING = '0x3333333333333333333333333333333333333333' as const;
@@ -176,19 +179,43 @@ describe('recursive OffchainLookup', () => {
   const client = () =>
     createPublicClient({ chain: mainnet, transport: ccipBudgetedHttp('https://rpc.example', { retryCount: 0 }), ccipRead: { request: guardedCcipRequest } });
 
+  // Enough looping calls to spend the request's turns, with some left over.
+  const CALLS = Math.ceil(MAX_OFFCHAIN_LOOKUPS_PER_REQUEST / VIEM_CCIP_DEPTH) + 3;
+  const loop = () => client().call({ to: LOOPING, data: '0xdeadbeef' }).then(() => undefined, (error: unknown) => error);
+  const isSpent = (error: unknown) => String(error).includes('lookups for this request are spent');
+
   for (const shape of ['gateway', 'empty-batch', 'empty-urls'] as const) {
-    it(`${shape}: control, without a request scope one call loops until the subrequest limit`, async () => {
+    it(`${shape}: control, without a request scope only viem's per-call depth limit applies`, async () => {
       const counter = stubNetworkCalls('https://rpc.example', () => reverting(lookupRevert(LOOPING, shape)));
-      await client().call({ to: LOOPING, data: '0xdeadbeef' }).catch(() => {});
-      expect(counter.gatewayRequests + counter.ethCalls).toBe(SUBREQUEST_LIMIT);
+      // One call: viem follows VIEM_CCIP_DEPTH lookups, then gives up.
+      await loop();
+      expect(counter.ethCalls).toBe(VIEM_CCIP_DEPTH + 1);
+      expect(counter.gatewayRequests).toBe(shape === 'gateway' ? VIEM_CCIP_DEPTH : 0);
+      // Nothing bounds the calls together: every further call costs as much again.
+      for (let i = 1; i < CALLS; i++) await loop();
+      expect(counter.ethCalls).toBe(CALLS * (VIEM_CCIP_DEPTH + 1));
     }, 120_000);
 
-    it(`${shape}: inside one request the lookup ends after the turn budget`, async () => {
+    it(`${shape}: inside one request the turn budget bounds the lookups of all calls together`, async () => {
       const counter = stubNetworkCalls('https://rpc.example', () => reverting(lookupRevert(LOOPING, shape)));
-      await expect(withRequestBudget(() => client().call({ to: LOOPING, data: '0xdeadbeef' }))).rejects.toThrow();
-      // Every turn is an eth_call; the one over the budget is not followed.
-      expect(counter.ethCalls).toBe(MAX_OFFCHAIN_LOOKUPS_PER_REQUEST + 1);
-      expect(counter.gatewayRequests).toBe(shape === 'gateway' ? MAX_OFFCHAIN_LOOKUPS_PER_REQUEST : 0);
+      const calls = await withRequestBudget(async () => {
+        const out: Array<{ error: unknown; ethCalls: number; gatewayRequests: number }> = [];
+        for (let i = 0; i < CALLS; i++) {
+          const before = { ...counter };
+          const error = await loop();
+          out.push({ error, ethCalls: counter.ethCalls - before.ethCalls, gatewayRequests: counter.gatewayRequests - before.gatewayRequests });
+        }
+        return out;
+      });
+      // Every turn is an eth_call. Each call that met a spent budget made one more
+      // eth_call, whose OffchainLookup was not followed.
+      const spent = calls.filter((c) => isSpent(c.error));
+      expect(spent.length).toBeGreaterThan(1);
+      expect(counter.ethCalls).toBe(MAX_OFFCHAIN_LOOKUPS_PER_REQUEST + spent.length);
+      expect(counter.gatewayRequests).toBeLessThanOrEqual(shape === 'gateway' ? MAX_OFFCHAIN_LOOKUPS_PER_REQUEST : 0);
+      // A call made after the budget ran out stops at its first eth_call.
+      expect(calls.at(-1)).toMatchObject({ ethCalls: 1, gatewayRequests: 0 });
+      expect(isSpent(calls.at(-1)!.error)).toBe(true);
     }, 120_000);
   }
 

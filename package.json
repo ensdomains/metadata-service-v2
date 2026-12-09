@@ -36,7 +36,7 @@
     "hono": "^4.13.8",
     "rasterize-wasm": "https://github.com/ensdomains/rasterize-wasm/archive/ee6c572be3aeedc87694d8613a0c95f63337fbbb.tar.gz",
     "tiny-brotli-dec-wasm": "^1.0.1",
-    "viem": "^2.21.19"
+    "viem": "^2.58.10"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20241011.0",

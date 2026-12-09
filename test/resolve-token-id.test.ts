@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { MetadataService } from '../src/services/metadata';
+import { NETWORKS } from '../src/config/networks';
 import { CONTRACTS } from '../src/services/blockchain';
 import { constructEthNameHash, Version, tokenIdToHex } from '../src/utils/ens';
 import { UpstreamError } from '../src/services/errors';
@@ -11,6 +12,7 @@ vi.mock('graphql-request', () => ({
   })),
 }));
 
+const mockFindCanonicalRegistryName = vi.hoisted(() => vi.fn());
 vi.mock('../src/services/blockchain', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/services/blockchain')>();
   return {
@@ -24,6 +26,7 @@ vi.mock('../src/services/blockchain', async (importOriginal) => {
       getV2Registries: vi.fn().mockResolvedValue(null),
       getV2Registration: vi.fn().mockResolvedValue(null),
       isUnmigratedName: vi.fn().mockResolvedValue(true),
+      findCanonicalRegistryName: mockFindCanonicalRegistryName,
     })),
   };
 });
@@ -222,7 +225,7 @@ describe('MetadataService.resolveTokenId', () => {
 
   describe('v2 ETHRegistry (sepolia)', () => {
     // The configured last-known live registry (config/networks.ts sepolia.v2.ethRegistry)
-    const V2_ETH_REGISTRY = '0x657ea849311d3d5823348dded7c2aaafb3ede09e';
+    const V2_ETH_REGISTRY = NETWORKS.sepolia.v2.ethRegistry.toLowerCase();
 
     it('recognizes the v2 ETHRegistry address and resolves a namehash-form tokenId', async () => {
       // Some consumers pass namehash-form ids; zigens domain(id:) resolves those.
@@ -251,7 +254,7 @@ describe('MetadataService.resolveTokenId', () => {
 
       expect(result.name).toBe('fox.eth');
       expect(result.registryType).toBe('registry');
-      expect(mockGetDomainByTokenId).toHaveBeenCalledWith(versionedTokenId, V2_ETH_REGISTRY);
+      expect(mockGetDomainByTokenId).toHaveBeenCalledWith(versionedTokenId, V2_ETH_REGISTRY, 'eth');
       // The filter hit short-circuits — no namehash-form fallback query.
       expect(mockGetDomainByNamehash).not.toHaveBeenCalled();
     });
@@ -267,7 +270,7 @@ describe('MetadataService.resolveTokenId', () => {
       const result = await metadataService.resolveTokenId('sepolia', V2_ETH_REGISTRY, decimal);
 
       expect(result.name).toBe('fox.eth');
-      expect(mockGetDomainByTokenId).toHaveBeenCalledWith(versionedHex, V2_ETH_REGISTRY);
+      expect(mockGetDomainByTokenId).toHaveBeenCalledWith(versionedHex, V2_ETH_REGISTRY, 'eth');
     });
 
     it.each([
@@ -278,7 +281,7 @@ describe('MetadataService.resolveTokenId', () => {
 
       await metadataService.resolveTokenId('sepolia', V2_ETH_REGISTRY, written);
 
-      expect(mockGetDomainByTokenId).toHaveBeenCalledWith(canonical, V2_ETH_REGISTRY);
+      expect(mockGetDomainByTokenId).toHaveBeenCalledWith(canonical, V2_ETH_REGISTRY, 'eth');
       expect(mockGetDomainByNamehash).toHaveBeenCalledWith(canonical);
     });
 
@@ -293,7 +296,7 @@ describe('MetadataService.resolveTokenId', () => {
       const result = await metadataService.resolveTokenId('sepolia', V2_ETH_REGISTRY, hash);
 
       expect(result.name).toBe('fox.eth');
-      expect(mockGetDomainByTokenId).toHaveBeenCalledWith(hash, V2_ETH_REGISTRY);
+      expect(mockGetDomainByTokenId).toHaveBeenCalledWith(hash, V2_ETH_REGISTRY, 'eth');
       expect(mockGetDomainByNamehash).toHaveBeenCalledWith(hash);
     });
 
@@ -311,9 +314,9 @@ describe('MetadataService.resolveTokenId', () => {
       const versionedTokenId = '0x5a95ee1dc2a184b02af4e3b4deae1b95aacbf29f651487d77e4a9b3c00000001';
       mockGetDomainByTokenId.mockResolvedValue({ domain: { name: 'fox.eth' }, usedFallback: false });
 
-      await metadataService.resolveTokenId('sepolia', '0x657eA849311d3D5823348ddEd7C2AaAFb3EDE09E', versionedTokenId);
+      await metadataService.resolveTokenId('sepolia', '0x' + V2_ETH_REGISTRY.slice(2).toUpperCase(), versionedTokenId);
 
-      expect(mockGetDomainByTokenId).toHaveBeenCalledWith(versionedTokenId, V2_ETH_REGISTRY);
+      expect(mockGetDomainByTokenId).toHaveBeenCalledWith(versionedTokenId, V2_ETH_REGISTRY, 'eth');
     });
 
     it('does not serve a subname for a namehash-form id: an ETHRegistry token is a name directly under eth', async () => {
@@ -406,6 +409,7 @@ describe('MetadataService.resolveTokenId', () => {
       (metadataService as unknown as { blockchain: { isV2Configured: ReturnType<typeof vi.fn> } })
         .blockchain.isV2Configured.mockReturnValue(true);
       mockIsRegistry.mockResolvedValue(true);
+      mockFindCanonicalRegistryName.mockResolvedValue('sepolia.is-a-capybara.eth');
     });
 
     it('names a token of a registry the indexer knows, scoped to that registry', async () => {
@@ -419,9 +423,32 @@ describe('MetadataService.resolveTokenId', () => {
 
       expect(result).toEqual({ name: 'jamon.sepolia.is-a-capybara.eth', registryType: 'registry' });
       expect(mockIsRegistry).toHaveBeenCalledWith(SUBREGISTRY);
-      expect(mockGetDomainByTokenId).toHaveBeenCalledWith(TOKEN_ID, SUBREGISTRY);
+      expect(mockFindCanonicalRegistryName).toHaveBeenCalledWith('sepolia', SUBREGISTRY);
+      expect(mockGetDomainByTokenId).toHaveBeenCalledWith(TOKEN_ID, SUBREGISTRY, 'sepolia.is-a-capybara.eth');
       // No unscoped namehash lookup: a random id must not name an unrelated domain.
       expect(mockGetDomainByNamehash).not.toHaveBeenCalled();
+    });
+
+    it("names the token under the registry's on-chain canonical name, not another name that points at it", async () => {
+      // shopa.eth also points its subregistry at this registry; the indexer could
+      // name the registry after it. The chain says the registry serves
+      // sepolia.is-a-capybara.eth, and only that name is asked for.
+      mockGetDomainByTokenId.mockImplementation(async (_id: string, _registry: string, registryName: string) => ({
+        domain: { name: `jamon.${registryName}` },
+        usedFallback: false,
+      }));
+
+      const result = await metadataService.resolveTokenId('sepolia', SUBREGISTRY, TOKEN_ID);
+      expect(result.name).toBe('jamon.sepolia.is-a-capybara.eth');
+    });
+
+    it('404s a registry with no canonical name, without a token lookup', async () => {
+      mockFindCanonicalRegistryName.mockResolvedValue(null);
+
+      await expect(
+        metadataService.resolveTokenId('sepolia', SUBREGISTRY, TOKEN_ID)
+      ).rejects.toThrow('has no canonical name');
+      expect(mockGetDomainByTokenId).not.toHaveBeenCalled();
     });
 
     it('404s an address the indexer knows no registry at, without a token lookup', async () => {
@@ -451,6 +478,7 @@ describe('MetadataService.resolveTokenId', () => {
     it.each([
       ['the registry lookup', () => mockIsRegistry.mockRejectedValue(new UpstreamError('indexer down'))],
       ['the token lookup', () => mockGetDomainByTokenId.mockRejectedValue(new UpstreamError('indexer down'))],
+      ['the canonical name walk', () => mockFindCanonicalRegistryName.mockRejectedValue(new UpstreamError('rpc down'))],
     ])('surfaces an outage in %s (503, not a cacheable 404)', async (_where, fail) => {
       fail();
       await expect(
