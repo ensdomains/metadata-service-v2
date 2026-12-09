@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { NETWORKS } from '../src/config/networks';
 
 // Capture every GraphQL request the IndexerService issues so the v2 (zigens)
 // dialect's wire shape is pinned by tests: id = lowercased NAME STRING (the v1
@@ -88,7 +89,7 @@ describe('IndexerService — v2 (zigens) dialect', () => {
 
   describe('getDomainByTokenId (native v2 tokenId reverse lookup)', () => {
     // The sepolia ETHRegistry; both filters are scoped to the registry asked about.
-    const REGISTRY = '0x657ea849311d3d5823348dded7c2aaafb3ede09e';
+    const REGISTRY = NETWORKS.sepolia.v2.ethRegistry.toLowerCase();
     // fox.eth labelhash with low 32 bits = token version 1 / canonical form
     const VERSIONED = '0x5a95ee1dc2a184b02af4e3b4deae1b95aacbf29f651487d77e4a9b3c00000001' as const;
     const CANONICAL = '0x5a95ee1dc2a184b02af4e3b4deae1b95aacbf29f651487d77e4a9b3c00000000';
@@ -164,7 +165,7 @@ describe('IndexerService — v2 (zigens) dialect', () => {
 
     it('scopes both filters to the registry, lowercased (the same id is in every registry with the label)', async () => {
       nextResponse = { domains: [] };
-      await makeV2().getDomainByTokenId(VERSIONED, '0x657EA849311d3D5823348ddEd7C2AaAFb3EDE09E', 'eth');
+      await makeV2().getDomainByTokenId(VERSIONED, '0x' + REGISTRY.slice(2).toUpperCase(), 'eth');
 
       expect(requests).toHaveLength(2);
       for (const request of requests) {
@@ -205,7 +206,7 @@ describe('IndexerService — v2 (zigens) dialect', () => {
 
     it("takes the bare label as the root registry's names", async () => {
       nextResponse = { domains: [{ id: 'eth', name: 'eth', labelName: 'eth' }] };
-      const root = '0x9703dbd26dab89504490994138cf2c575251a9ce';
+      const root = NETWORKS.sepolia.v2.rootRegistry.toLowerCase();
       const { domain } = await makeV2().getDomainByTokenId(VERSIONED, root, '');
 
       expect(domain?.name).toBe('eth');
