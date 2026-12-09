@@ -148,21 +148,23 @@ export const NETWORKS = {
       nameWrapper: '0x0635513f179D50A207757E05759CbD106d7dFcE8',  // name_wrapper
       resolver: '0xE99638b40E4Fff0129D56f03b55b6bbC4BBE49b5',     // public_resolver
     },
-    // ENS v2 (Sepolia) — 2026-09-15 deployment (the deploy's address list;
-    // live-verified against the UR proxy on-chain 2026-09-29). These rot on every
-    // silent redeploy; runtime UR discovery is authoritative, these are last-known.
+    // ENS v2 (Sepolia) — 2026-12-07 deployment (contracts-v2 deployments/sepolia/addresses.md
+    // @ a42d8f2; UniversalHelper.ROOT_REGISTRY() live-verified 2026-12-09). These rot on every
+    // silent redeploy. rootRegistry/ethRegistry are last-known (runtime UR discovery is
+    // authoritative); universalHelper is NOT discovered and is used as-is, so it must be
+    // updated by hand on every redeploy (a stale helper silently returns wrong subname owners).
     v2: {
-      rootRegistry: '0x9703dbd26dab89504490994138cf2c575251a9ce',  // live RootRegistry (last-known; discovered via UR at runtime)
-      ethRegistry: '0x657ea849311d3d5823348dded7c2aaafb3ede09e',   // live ETHRegistry (last-known; discovered via UR at runtime)
+      rootRegistry: '0x256E2630f8d137066320Be9c5cD8fa9766E428F0',  // live RootRegistry (last-known; discovered via UR at runtime)
+      ethRegistry: '0x8883AD83d864B980E4E59616064435a3E4e13Da0',   // live ETHRegistry (last-known; discovered via UR at runtime)
       // Migration is handled by separate controllers (see src/utils/migration.ts).
-      // 2026-09-15 deployment siblings (no runtime consumer):
-      // MigrationHelper 0x58d12d60471b98f191856e4c2d56886e9c3ea573 (V1 side),
-      // UnlockedMigrationController 0x7ed171bb143a905f56105e4ea146543ecb122f55 (V2 side).
-      migrationContract: '0xab1b57c6ee5e91e6090595c0af14cb9b8bc7773f', // LockedMigrationController
+      // 2026-12-07 deployment siblings (no runtime consumer):
+      // MigrationHelper 0x20abfac81b953bf291422e167bd30de978c9a0af (V1 side),
+      // UnlockedMigrationController 0x2ef97622168416501795149d14ca7c7ae9f5bd47 (V2 side).
+      migrationContract: '0x9d922711a70a824c56aeebf23cee08b016779d7f', // LockedMigrationController
       // v2 resolvers are per-owner (no single canonical); last-resort fallback only.
-      resolver: '0xd7e590ad0e92a6ac1d81f4483a9b951d3585a50f', // PublicResolverV2
+      resolver: '0x744da9061f3bfb2e4fbfbc76d312b590126b471c', // PublicResolverV2
       // UpgradableUniversalResolverProxy — the STABLE vanity address. NEVER pin a
-      // UniversalResolverV2 implementation (currently 0x5d25c1d6acbb71b7a28aa7899618a3412a8303e3,
+      // UniversalResolverV2 implementation (currently 0x9dbc433205fb8611bd8a31d1b7d851e29a3e02ee,
       // behind ManagedUniversalResolverProxy 0x6d80f2172cfdec5730fe683860c33d26fc42e6f1):
       // implementations walk whichever registries they were deployed with and go
       // dead on redeploys (the June one returned resolver=0 for live names,
@@ -170,7 +172,7 @@ export const NETWORKS = {
       // registries. Used by BlockchainService (findResolver + registry
       // discovery) and AvatarService (avatar/header records).
       universalResolver: '0xeEeEEEeE14D718C2B47D9923Deab1335E144EeEe',
-      universalHelper: '0xd453e5Bdb62CC3beA84341B1e306319C8Ffd7DFe', // ensjs ensL1Contracts.sepolia
+      universalHelper: '0x11965C28990F0004Ee4BC83A00421Bd6E1B8e4f1', // UniversalHelper (2026-12-07 deployment) — NOT self-healing, see above
       legacyRegistry: '0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e',
       legacyNameWrapper: '0x0635513f179D50A207757E05759CbD106d7dFcE8',
       legacyResolver: '0xE99638b40E4Fff0129D56f03b55b6bbC4BBE49b5',
