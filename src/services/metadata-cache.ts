@@ -33,7 +33,9 @@ export interface MetadataCacheResult {
 // key, the current code never reads what earlier code wrote (as
 // CARD_CACHE_VERSION does for cards). Keys written before this existed carry no
 // version and are never read again; they expire at their hardTtl.
-const METADATA_CACHE_VERSION = 'v1';
+// v2: drop entries classified from the stalled mainnet v2 indexer (WEB-2369),
+// which cached live ENSv2 names as `unmigrated`.
+const METADATA_CACHE_VERSION = 'v2';
 
 export function buildCacheKey(network: string, registryType: string, identifier: string): string {
   // Canonical (case-insensitive) name so mixed-case requests share one entry and
