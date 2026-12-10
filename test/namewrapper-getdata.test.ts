@@ -13,6 +13,7 @@ import { namehash } from '../src/utils/ens';
 // The contract's own ABI (as in @ensdomains/ensjs), not the service's.
 const WRAPPER = parseAbi(['function getData(uint256 id) view returns (address owner, uint32 fuses, uint64 expiry)']);
 const REGISTRY = parseAbi(['function owner(bytes32 node) view returns (address)', 'function resolver(bytes32 node) view returns (address)']);
+const UR = parseAbi(['function ROOT_REGISTRY() view returns (address)', 'function findResolver(bytes name) view returns (address, bytes32, uint256)']);
 const RPC = 'https://mainnet.test.rpc';
 const WRAPPED_OWNER = '0x4444444444444444444444444444444444444444';
 const ZERO = '0x0000000000000000000000000000000000000000';
@@ -43,6 +44,10 @@ describe('NameWrapper getData', () => {
       const reply = (result: `0x${string}`) => Response.json({ jsonrpc: '2.0', id, result });
       // A v1 name: AVAILABLE (all-zero state) in the v2 .eth registry.
       if (to.toLowerCase() === ENS_V2_CONTRACTS.mainnet.ethRegistry) return reply(`0x${'00'.repeat(160)}`);
+      // The UR finds no resolver for it.
+      if (to.toLowerCase() === ENS_V2_CONTRACTS.mainnet.universalResolver.toLowerCase() && decodeFunctionData({ abi: UR, data }).functionName === 'findResolver') {
+        return reply(encodeFunctionResult({ abi: UR, functionName: 'findResolver', result: [ZERO, node, 0n] }));
+      }
       if (to.toLowerCase() === CONTRACTS.mainnet.registry.toLowerCase()) {
         const { functionName } = decodeFunctionData({ abi: REGISTRY, data });
         answered.push(functionName);

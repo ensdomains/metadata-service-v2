@@ -381,14 +381,14 @@ describe('RPC endpoints that failed earlier in the request', () => {
   });
 
   it('does not mark an endpoint when a name\'s chosen registry runs past the RPC timeout', async () => {
-    // Every endpoint is healthy: only this subregistry's own getResolver() burns
-    // gas past the 5s timeout, on every node.
-    const node = ensNode({ [at(SUBREGISTRY, 'getResolver')]: hang });
+    // Every endpoint is healthy: only the UR's walk through this name's own
+    // registries burns gas past the 5s timeout, on every node.
+    const node = ensNode({ [at(UR, 'findResolver')]: hang });
     const net = stubFetch({ [PRIMARY]: node, [FALLBACK_1]: node, [FALLBACK_2]: node });
     const svc = new BlockchainService(env);
 
     const out = await settle(inRequest(DEADLINE_MS, async () => {
-      const walk = await svc.getResolverHierarchical('mainnet', 'sub.name.eth').catch((e: unknown) => e);
+      const walk = await svc.getResolverV2('mainnet', 'sub.name.eth').catch((e: unknown) => e);
       const fetches = net.calls.length;
       // Another name's read later in the same request, e.g. in a batch.
       const owner = await svc.getOwner('mainnet', NODE);
@@ -401,8 +401,8 @@ describe('RPC endpoints that failed earlier in the request', () => {
     expect(out.value!.urls).toEqual([PRIMARY]);
   });
 
-  // A v1 wrapped name (AVAILABLE on v2) with no resolver, behind a UR proxy
-  // that doesn't serve v2 yet (as on mainnet before its upgrade).
+  // A v1 wrapped name (AVAILABLE on v2). ROOT_REGISTRY() reverts so the
+  // configured .eth registry is the one read.
   const wrappedName = {
     [at(ENS_V2_CONTRACTS.mainnet.universalResolver, 'ROOT_REGISTRY')]: rpcRevert,
     [at(ENS_V2_CONTRACTS.mainnet.ethRegistry, 'getState')]: answer('getState', { status: 0, expiry: 0n, latestOwner: ZERO, tokenId: 0n, resource: 0n }),
@@ -619,7 +619,6 @@ describe('which RPC reads mark an endpoint', () => {
   it.each([
     ['the composite-resolver probe', at(RESOLVER, 'supportsInterface'), (svc: BlockchainService) => svc.getResolverV2('sepolia', 'sub.name.eth')],
     ['the UR resolver walk', at(UR, 'findResolver'), (svc: BlockchainService) => svc.getResolverV2('sepolia', 'sub.name.eth')],
-    ['the registry walk', at(SUBREGISTRY, 'getSubregistry'), (svc: BlockchainService) => svc.getResolverHierarchical('sepolia', 'sub.name.eth')],
     ['the helper owner walk', at(HELPER, 'findExactOwner'), (svc: BlockchainService) => svc.getV2NameRecord('sepolia', 'sub.name.eth')],
   ])('never marks it when %s times out', async (_, slow, read) => {
     let slowCalls = 0;

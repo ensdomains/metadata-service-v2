@@ -17,14 +17,13 @@ import type { ChainWithEns } from '@ensdomains/ensjs/chain';
 import { registryOwnerSnippet, registryResolverSnippet } from '@ensdomains/ensjs-abi/registry';
 import { baseRegistrarNameExpiresSnippet } from '@ensdomains/ensjs-abi/v1/baseRegistrar';
 import {
-  permissionedRegistryGetResolverSnippet,
   permissionedRegistryGetStateSnippet,
   permissionedRegistryGetStatusSnippet,
 } from '@ensdomains/ensjs-abi/v2/permissionedRegistry';
 import { ccipBudgetedHttp, guardedCcipRequest } from './ccip-request';
 import { NETWORKS, SUPPORTED_NETWORKS, type EnsChain, type NetworkName, type V1Contracts, type V2Contracts } from '../config/networks';
 import type { NetworkConfig } from '../types';
-import { namehash, labelhash, canonicalizeName, dnsDecodeName, eth2ldLabel, isEmptyAddress } from '../utils/ens';
+import { labelhash, canonicalizeName, dnsDecodeName, eth2ldLabel, isEmptyAddress } from '../utils/ens';
 import { RequestDeadlineError, UpstreamError } from './errors';
 import {
   beginRpcAttempt,
@@ -342,10 +341,8 @@ export class BlockchainService {
   // address is the UpgradableUniversalResolverProxy vanity anchor. Discover the
   // live root/eth registries through it (UR.ROOT_REGISTRY() →
   // root.getSubregistry('eth')), cache per isolate with a TTL, and fall back to
-  // the last-known configured addresses when discovery fails. `urServesV2`
-  // records whether the proxy answered ROOT_REGISTRY(): until its upgrade it
-  // runs the v1 UR, whose findResolver would silently walk only the v1 registry.
-  private v2RegistryCache: Map<NetworkName, { root: `0x${string}`; eth: `0x${string}`; fetchedAt: number; urServesV2: boolean }> = new Map();
+  // the last-known configured addresses when discovery fails.
+  private v2RegistryCache: Map<NetworkName, { root: `0x${string}`; eth: `0x${string}`; fetchedAt: number }> = new Map();
   private static readonly V2_REGISTRY_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
   /** Whether ENS v2 is configured (deployed) on this network. A network with
@@ -370,9 +367,10 @@ export class BlockchainService {
     if (v2.universalResolver.startsWith('0x')) {
       try {
         const { result } = await this.executeWithFallback(network, async (client) => {
-          // A revert is the proxy's answer, not an endpoint failure: it doesn't
-          // serve v2 (yet). Returned rather than thrown so the fallbacks don't
-          // ask again and a later endpoint's error can't hide it.
+          // A revert is the proxy's answer, not an endpoint failure (an
+          // implementation without ROOT_REGISTRY). Returned rather than thrown
+          // so the fallbacks don't ask again and a later endpoint's error
+          // can't hide it.
           let root: `0x${string}`;
           try {
             root = await read<`0x${string}`>(client, {
@@ -394,12 +392,12 @@ export class BlockchainService {
             ? { root: v2.rootRegistry as `0x${string}`, eth: v2.ethRegistry as `0x${string}` }
             : null);
           if (known) {
-            console.warn(`[v2] UR ${v2.universalResolver} does not serve v2 on ${network} (ROOT_REGISTRY reverts) — using configured registries`);
-            this.v2RegistryCache.set(network, { root: known.root, eth: known.eth, fetchedAt: Date.now(), urServesV2: false });
+            console.warn(`[v2] UR ${v2.universalResolver} ROOT_REGISTRY() reverts on ${network} — using configured registries`);
+            this.v2RegistryCache.set(network, { root: known.root, eth: known.eth, fetchedAt: Date.now() });
             return { root: known.root, eth: known.eth };
           }
         } else if (!isEmptyAddress(result.eth)) {
-          this.v2RegistryCache.set(network, { ...result, fetchedAt: Date.now(), urServesV2: true });
+          this.v2RegistryCache.set(network, { ...result, fetchedAt: Date.now() });
           const known = v2.ethRegistry.toLowerCase();
           if (result.eth.toLowerCase() !== known) {
             console.warn(`[v2] live eth registry ${result.eth} differs from the configured ${v2.ethRegistry} on ${network} — using live (update @ensdomains/ensjs)`);
@@ -426,15 +424,6 @@ export class BlockchainService {
       return { root: v2.rootRegistry as `0x${string}`, eth: v2.ethRegistry as `0x${string}` };
     }
     return null;
-  }
-
-  /** The configured UR proxy, once it has answered ROOT_REGISTRY() (it serves
-   *  v2); null otherwise, so callers walk the v2 registries themselves. */
-  private async getV2UniversalResolver(network: NetworkName): Promise<`0x${string}` | null> {
-    await this.getV2Registries(network);
-    return this.v2RegistryCache.get(network)?.urServesV2
-      ? ENS_V2_CONTRACTS[network].universalResolver as `0x${string}`
-      : null;
   }
 
   /**
@@ -629,11 +618,10 @@ export class BlockchainService {
     };
   }
 
-  // Resolver address for a name: the UniversalResolver's findResolver when the
-  // configured proxy serves v2 (wildcard-aware; composite resolvers unwrapped,
-  // which is also how an unmigrated v1 name is answered). While the proxy is
-  // still the v1 UR (ROOT_REGISTRY reverts), fall back to the v1 registry for
-  // unmigrated names and the manual registry walk for v2 names.
+  // Resolver address for a name, v1 or v2: the UniversalResolver's findResolver
+  // (one on-chain walk, wildcard-aware, falls through to the v1 registry for
+  // unmigrated names), with composite resolvers unwrapped by ensjs. Throws
+  // UpstreamError when no RPC can answer; an outage is never a zero resolver.
   //
   // findResolver is a pure on-chain walk, but unwrapping a composite resolver
   // probes supportsInterface on the resolver the name's owner chose (WEB-1552).
@@ -643,77 +631,10 @@ export class BlockchainService {
   async getResolverV2(network: NetworkName, name: string): Promise<string> {
     // ensjs hashes/looks up the name as given; ENS names are case-insensitive.
     const canonical = canonicalizeName(name);
-    const ur = await this.getV2UniversalResolver(network);
-    if (ur) {
-      try {
-        const { result } = await this.executeWithFallback(network, (client) =>
-          ensGetResolver(clientWithoutCcipRead(client), { name: canonical }),
-        );
-        return result ?? ZERO_ADDRESS;
-      } catch (error) {
-        console.warn(`UniversalResolver findResolver failed for ${name}, falling back to traversal:`, error);
-      }
-    }
-
-    // Case 1: Unmigrated — the v1 registry is authoritative.
-    if (await this.isUnmigratedName(network, canonical)) {
-      return this.getResolver(network, namehash(canonical));
-    }
-    // Case 2: On v2 — walk the registries (wildcard-aware at each label).
-    return this.getResolverHierarchical(network, canonical);
-  }
-
-  // ENS v2: Hierarchical resolver lookup (for v2 registries). Walks label-by-label
-  // from the live root registry (discovered via the UR anchor when available).
-  // Below .eth the registries are the name's choice, so the walk never marks
-  // an endpoint.
-  async getResolverHierarchical(network: NetworkName, name: string): Promise<string> {
-    const registries = await this.getV2Registries(network);
-    // v2 not configured on this network (placeholders) — nothing to walk.
-    if (!registries) return ZERO_ADDRESS;
-
-    const labels = name.split('.').reverse(); // ['eth', 'bar', 'foo']
-
-    let currentRegistry = registries.root;
-    let resolverAddress: string = ZERO_ADDRESS;
-
-    for (const label of labels) {
-      try {
-        const { result } = await this.executeWithFallback(network, async (client) => {
-          const [subregistry, resolver] = await Promise.all([
-            getNameRegistryAddress(asEnsClient(client), { registryAddress: currentRegistry as `0x${string}`, label }),
-            read<string>(client, {
-              address: currentRegistry as `0x${string}`,
-              abi: permissionedRegistryGetResolverSnippet,
-              functionName: 'getResolver',
-              args: [label],
-            }),
-          ]);
-          return { subregistry, resolver };
-        });
-
-        if (result.resolver !== ZERO_ADDRESS) {
-          resolverAddress = result.resolver; // Most specific wins
-        }
-
-        // If no subregistry, we're done (wildcard case)
-        if (result.subregistry === ZERO_ADDRESS) {
-          break;
-        }
-
-        currentRegistry = result.subregistry as `0x${string}`;
-      } catch (error) {
-        // executeWithFallback exhausted every RPC for this read. Returning a
-        // zero/partial resolver here would violate the module's error contract
-        // (outage must never be coerced to empty state) — let callers degrade.
-        throw new UpstreamError(
-          `v2 registry walk failed at label "${label}" for ${name} on ${network}`,
-          { cause: error },
-        );
-      }
-    }
-
-    return resolverAddress;
+    const { result } = await this.executeWithFallback(network, (client) =>
+      ensGetResolver(clientWithoutCcipRead(client), { name: canonical }),
+    );
+    return result ?? ZERO_ADDRESS;
   }
 
   // Resolver address from the v1 registry (unmigrated names).
