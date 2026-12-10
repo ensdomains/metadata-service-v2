@@ -22,7 +22,10 @@ const ETH_REGISTRY = '0x1111111111111111111111111111111111111111' as const;
 const ROOT_REGISTRY = '0x2222222222222222222222222222222222222222' as const;
 const OWNER = '0x00000000000000000000000000000000000000A1';
 const ZERO = '0x0000000000000000000000000000000000000000';
-const nowSec = () => BigInt(Math.floor(Date.now() / 1000));
+// One instant for the whole file, so a fixture's expiry and the value a test
+// expects can never straddle a second boundary.
+const NOW_SEC = BigInt(Math.floor(Date.now() / 1000));
+const nowSec = () => NOW_SEC;
 const DAY = 86400n;
 
 const canonicalId = (id: bigint) => id & ~0xffn;
