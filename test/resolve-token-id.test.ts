@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { getAddress } from 'viem';
 import { MetadataService } from '../src/services/metadata';
-import { NETWORKS } from '../src/config/networks';
-import { CONTRACTS } from '../src/services/blockchain';
+import { CONTRACTS, ENS_V2_CONTRACTS } from '../src/services/blockchain';
 import { constructEthNameHash, Version, tokenIdToHex } from '../src/utils/ens';
 import { UpstreamError } from '../src/services/errors';
 
@@ -224,8 +224,9 @@ describe('MetadataService.resolveTokenId', () => {
   });
 
   describe('v2 ETHRegistry (sepolia)', () => {
-    // The configured last-known live registry (config/networks.ts sepolia.v2.ethRegistry)
-    const V2_ETH_REGISTRY = NETWORKS.sepolia.v2.ethRegistry.toLowerCase();
+    // The configured last-known live registry (config/networks.ts sepolia.v2.ethRegistry,
+    // derived from ensjs)
+    const V2_ETH_REGISTRY = ENS_V2_CONTRACTS.sepolia.ethRegistry;
 
     it('recognizes the v2 ETHRegistry address and resolves a namehash-form tokenId', async () => {
       // Some consumers pass namehash-form ids; zigens domain(id:) resolves those.
@@ -314,7 +315,7 @@ describe('MetadataService.resolveTokenId', () => {
       const versionedTokenId = '0x5a95ee1dc2a184b02af4e3b4deae1b95aacbf29f651487d77e4a9b3c00000001';
       mockGetDomainByTokenId.mockResolvedValue({ domain: { name: 'fox.eth' }, usedFallback: false });
 
-      await metadataService.resolveTokenId('sepolia', '0x' + V2_ETH_REGISTRY.slice(2).toUpperCase(), versionedTokenId);
+      await metadataService.resolveTokenId('sepolia', getAddress(V2_ETH_REGISTRY), versionedTokenId);
 
       expect(mockGetDomainByTokenId).toHaveBeenCalledWith(versionedTokenId, V2_ETH_REGISTRY, 'eth');
     });
