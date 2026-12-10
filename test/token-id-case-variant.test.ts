@@ -12,6 +12,7 @@ import app from '../src/index';
 import { IndexerService, type IndexerDomain } from '../src/services/indexer';
 import { BlockchainService, CONTRACTS } from '../src/services/blockchain';
 import { AvatarService } from '../src/services/avatar';
+import { ResolverService } from '../src/services/resolver';
 import { UpstreamError } from '../src/services/errors';
 
 // A token whose label was registered before normalization (OpenSea.eth) is its
@@ -136,6 +137,10 @@ beforeAll(() => {
   vi.spyOn(BlockchainService.prototype, 'getV2Registries').mockResolvedValue(null);
   vi.spyOn(BlockchainService.prototype, 'getExpiry').mockImplementation(getExpiry);
   vi.spyOn(BlockchainService.prototype, 'isUnmigratedName').mockResolvedValue(true);
+  // The chain tier, as for a name nobody registered: no owner. (Every name a
+  // test registers is answered by the indexer stubs above.)
+  vi.spyOn(ResolverService.prototype, 'resolveName').mockImplementation(async (name: string) =>
+    ({ name, resolver: { owner: '0x0000000000000000000000000000000000000000' } }) as never);
   vi.spyOn(AvatarService.prototype, 'getAvatarImage').mockImplementation(avatarLookups);
   vi.spyOn(AvatarService.prototype, 'getAvatarBase64').mockImplementation(avatarLookups);
   vi.spyOn(AvatarService.prototype, 'getTextRecord').mockImplementation(avatarLookups);
@@ -333,6 +338,25 @@ describe('an expiry verdict belongs to one token only (C8)', () => {
     register('HARBOR.eth', '2025-01-01T00:00:00Z'); // lapsed
     expect((await get(`/mainnet/${NAME_WRAPPER}/${wrapperToken('HARBOR.eth')}/image`)).status).toBe(410);
     expect((await get(`/mainnet/${NAME_WRAPPER}/${wrapperToken('harbor.eth')}/image`)).status).toBe(200);
+  });
+
+  it('the rasterize route: a lapsed variant is 410 while the registered name is 200', async () => {
+    register('kestrel.eth', '2040-01-01T00:00:00Z');
+    register('Kestrel.eth', '2025-01-01T00:00:00Z'); // lapsed
+    expect((await get(`/mainnet/${NAME_WRAPPER}/${wrapperToken('Kestrel.eth')}/rasterize`)).status).toBe(410);
+    expect((await get(`/mainnet/${NAME_WRAPPER}/${wrapperToken('kestrel.eth')}/rasterize`)).status).toBe(200);
+  });
+
+  it('the rasterize route: a live variant is 200 while the registered name is 410', async () => {
+    register('osprey.eth', '2025-01-01T00:00:00Z'); // lapsed
+    register('Osprey.eth', '2040-01-01T00:00:00Z');
+    expect((await get(`/mainnet/${REGISTRAR}/${registrarToken('Osprey.eth')}/rasterize`)).status).toBe(200);
+    expect((await get(`/mainnet/${REGISTRAR}/${registrarToken('osprey.eth')}/rasterize`)).status).toBe(410);
+  });
+
+  it('the rasterize route finds a variant by its own node, though its lowercase name is unregistered', async () => {
+    register('Wren.eth', '2040-01-01T00:00:00Z'); // no wren.eth
+    expect((await get(`/mainnet/${NAME_WRAPPER}/${wrapperToken('Wren.eth')}/rasterize`)).status).toBe(200);
   });
 });
 
