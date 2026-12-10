@@ -15,13 +15,13 @@ let nextError: unknown = null;
 const queued: unknown[] = [];
 
 vi.mock('graphql-request', () => ({
-  GraphQLClient: vi.fn().mockImplementation(() => ({
+  GraphQLClient: vi.fn().mockImplementation(function () { return {
     request: vi.fn(async (opts: { document: string; variables: Record<string, unknown> }) => {
       requests.push({ document: opts.document, variables: opts.variables });
       if (nextError) throw nextError;
       return queued.length > 0 ? queued.shift() : nextResponse;
     }),
-  })),
+  }; }),
 }));
 
 import {

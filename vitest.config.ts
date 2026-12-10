@@ -5,6 +5,7 @@ export default defineConfig({
   test: {
     globals: true,
     environment: "node",
+    maxWorkers: 4,
     include: ["test/**/*.test.ts", "src/**/*.test.ts"],
     exclude: ["refproject/**", "node_modules/**"],
     coverage: {
