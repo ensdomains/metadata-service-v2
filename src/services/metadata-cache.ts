@@ -27,10 +27,18 @@ export interface MetadataCacheResult {
   ttlConfig: TtlConfig;
 }
 
-function buildCacheKey(network: string, registryType: string, identifier: string): string {
+// Bump on any change to what an entry holds or how a name is classified. Every
+// release is a new version of the same Worker on the same KV namespace, and an
+// earlier version can still be reached and write here; with the version in the
+// key, the current code never reads what earlier code wrote (as
+// CARD_CACHE_VERSION does for cards). Keys written before this existed carry no
+// version and are never read again; they expire at their hardTtl.
+const METADATA_CACHE_VERSION = 'v1';
+
+export function buildCacheKey(network: string, registryType: string, identifier: string): string {
   // Canonical (case-insensitive) name so mixed-case requests share one entry and
   // the webhook's invalidation matches what the read path wrote.
-  return `meta:${network}:${registryType}:${canonicalizeName(identifier)}`;
+  return `meta:${METADATA_CACHE_VERSION}:${network}:${registryType}:${canonicalizeName(identifier)}`;
 }
 
 function getTtlConfig(migrationStatus: string): TtlConfig {
@@ -109,7 +117,7 @@ export class MetadataCacheService {
   }
 
   // Invalidate all metadata cache entries for a domain. Keys are deterministic
-  // (`meta:{network}:{registryType}:{name}`), so delete the exact key set —
+  // (`meta:{version}:{network}:{registryType}:{name}`), so delete the exact key set —
   // listing the whole `meta:` namespace breaks silently past 1000 keys (KV
   // list() page cap).
   async invalidate(name: string): Promise<void> {

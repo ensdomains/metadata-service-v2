@@ -1,5 +1,11 @@
 name = "ens-metadata"
 main = "src/index.ts"
+# Prod serves only its routes and workers.dev, never a version or alias URL
+# (`<version>-ens-metadata.<subdomain>.workers.dev`). Every release is a new
+# version of this one Worker, bound to the same KV, D1 and R2, so a version URL
+# would keep a superseded release answering and writing the shared caches
+# (WEB-2254). Inherited by `[env.stage]`, which turns it back on below.
+preview_urls = false
 # Keep this before 2025-09-15: from that date nodejs_compat uses workerd's
 # process v2 (enable_nodejs_process_v2), whose process.release.name is "node",
 # so @ensdomains/ens-avatar 2.0.0-alpha.2 takes its Node path and fetches
@@ -111,6 +117,9 @@ SEPOLIA_FALLBACK_RPC_1 = "https://rpc.ankr.com/eth_sepolia"
 SEPOLIA_FALLBACK_RPC_2 = "https://sepolia.drpc.org"
 LOG_LEVEL = "info"
 MAX_AVATAR_BYTES = "26214400"  # 25 MB cap on fetched avatar size (DoS guard)
+# Origin of the metadata's own links (image, image_url, background_image).
+# Never the request's host: metadata is cached in KV and served on every host.
+PUBLIC_BASE_URL = "https://metadata.ens.domains"
 # Secrets (set via `wrangler secret put`, never in plaintext here):
 #   WEBHOOK_SECRET   — required in production (webhook is fail-closed without it)
 #   MAINNET_RPC_URL, SEPOLIA_RPC_URL — primary RPC endpoints (required)
@@ -135,6 +144,10 @@ crons = ["17 4 * * *"]
 # deploy attaches to it by database_name.
 # ---------------------------------------------------------------------------
 
+[env.stage]
+# Previews of the stage Worker are served on version and alias URLs.
+preview_urls = true
+
 [env.stage.vars]
 ENSNODE_MAINNET_V1_URL = "https://ensnode-api-production.up.railway.app/subgraph"
 ENSNODE_MAINNET_V2_URL = "https://mainnet-graphql.ens.dev/subgraph"
@@ -147,6 +160,7 @@ SEPOLIA_FALLBACK_RPC_1 = "https://rpc.ankr.com/eth_sepolia"
 SEPOLIA_FALLBACK_RPC_2 = "https://sepolia.drpc.org"
 LOG_LEVEL = "debug"
 MAX_AVATAR_BYTES = "26214400"
+PUBLIC_BASE_URL = "https://ens-metadata-stage.ens-cf.workers.dev"
 # Secrets, set separately on stage (`wrangler secret put <NAME> --env stage`)
 # and for Previews (`wrangler preview base-config secret put <NAME> --env stage`):
 #   WEBHOOK_SECRET, MAINNET_RPC_URL, SEPOLIA_RPC_URL
@@ -220,6 +234,8 @@ SEPOLIA_FALLBACK_RPC_1 = "https://rpc.ankr.com/eth_sepolia"
 SEPOLIA_FALLBACK_RPC_2 = "https://sepolia.drpc.org"
 LOG_LEVEL = "debug"
 MAX_AVATAR_BYTES = "26214400"
+# Stage's host, not the Preview's: Previews write stage's metadata cache.
+PUBLIC_BASE_URL = "https://ens-metadata-stage.ens-cf.workers.dev"
 
 [[env.stage.previews.kv_namespaces]]
 binding = "METADATA_CACHE"
