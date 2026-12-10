@@ -172,3 +172,29 @@ describe.skipIf(!DatabaseSync)('the stale sync and a token\'s own row', () => {
     expect(await d1.findStaleDomains(DEFAULT_SYNC_CONFIG.staleThreshold)).toEqual([]);
   });
 });
+
+describe.skipIf(!DatabaseSync)('the stale sync keeps a token\'s own row under its own name', () => {
+  it('stores the node\'s record as the token\'s row whatever spelling the indexer returns', async () => {
+    const { sqlite, db } = sqliteD1();
+    const d1 = new D1Service(db, 'mainnet');
+    await d1.storeDomain(record(REAL, REAL_EXPIRY), 'ensnode');
+    await d1.storeDomain(record(VARIANT, VARIANT_EXPIRY), 'ensnode', { asGiven: true });
+    sqlite.prepare('UPDATE domains SET last_updated = ? WHERE name = ?').run(Date.now() - 2 * DEFAULT_SYNC_CONFIG.staleThreshold, VARIANT);
+
+    const RENEWED = Date.parse('2030-01-01T00:00:00Z');
+    const indexer = {
+      // The variant's node, answered under another spelling of its name.
+      getDomainByNamehash: vi.fn(async () => ({ domain: record(REAL, RENEWED), usedFallback: false })),
+      getDomains: vi.fn(async () => ({ domains: [], usedFallback: false })),
+      getMigrationStatus: vi.fn(async () => ({ status: null, usedFallback: false })),
+      getHierarchy: vi.fn(async () => ({ hierarchy: null, usedFallback: false })),
+    };
+    await new SyncService(d1, indexer as unknown as IndexerService, DEFAULT_SYNC_CONFIG).syncStaleRecords();
+
+    expect(sqlite.prepare('SELECT id, name, expiry_date FROM domains ORDER BY name').all()).toEqual([
+      { id: namehashAsGiven(VARIANT), name: VARIANT, expiry_date: String(RENEWED / 1000) },
+      { id: namehashAsGiven(REAL), name: REAL, expiry_date: String(REAL_EXPIRY / 1000) },
+    ]);
+    expect(await d1.findStaleDomains(DEFAULT_SYNC_CONFIG.staleThreshold)).toEqual([]);
+  });
+});

@@ -75,7 +75,9 @@ export class SyncService {
           : await this.indexerV2.getDomain(name);
 
       if (domain) {
-        await this.d1.storeDomain(domain, 'ensnode', ...asGivenArg(asGiven));
+        // A token's own record is kept under its own name: the row's key comes
+        // from the name, and another spelling would name another row.
+        await this.d1.storeDomain(asGiven ? { ...domain, name } : domain, 'ensnode', ...asGivenArg(asGiven));
         stored = 1;
 
         // Also sync related data
