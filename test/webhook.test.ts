@@ -106,6 +106,45 @@ describe('timingSafeEqualHex', () => {
   });
 });
 
+describe('WebhookService: a token whose name is not canonical', () => {
+  it("evicts the token's own metadata entries as well as the registered name's", async () => {
+    const { namehash } = await import('viem/ens');
+    const { svc, fakes } = makeService({ requireAuth: false, allowUnauthenticated: true });
+    const res = await svc.handleWebhook(makeCtx(JSON.stringify(validEvent({ name: 'OpenSea.eth' }))));
+
+    expect(res.status).toBe(200);
+    const node = namehash('OpenSea.eth');
+    const deleted = fakes.metadataCacheKv.delete.mock.calls.map((call) => String((call as unknown[])[0])).sort();
+    expect(deleted).toEqual([
+      'meta:v2:mainnet:namewrapper:opensea.eth',
+      `meta:v2:mainnet:namewrapper:opensea.eth:${node}`,
+      'meta:v2:mainnet:registry:opensea.eth',
+      `meta:v2:mainnet:registry:opensea.eth:${node}`,
+      'meta:v2:sepolia:namewrapper:opensea.eth',
+      `meta:v2:sepolia:namewrapper:opensea.eth:${node}`,
+      'meta:v2:sepolia:registry:opensea.eth',
+      `meta:v2:sepolia:registry:opensea.eth:${node}`,
+    ]);
+  });
+
+  it('MetadataCacheService.invalidate evicts the same keys', async () => {
+    const { MetadataCacheService } = await import('../src/services/metadata-cache');
+    const { namehash } = await import('viem/ens');
+    const kv = { delete: vi.fn(async () => {}) };
+    await new MetadataCacheService(kv as unknown as KVNamespace).invalidate('OpenSea.eth');
+    const deleted = kv.delete.mock.calls.map((call) => String((call as unknown[])[0]));
+    expect(deleted).toHaveLength(8);
+    expect(deleted).toContain('meta:v2:mainnet:namewrapper:opensea.eth');
+    expect(deleted).toContain(`meta:v2:mainnet:namewrapper:opensea.eth:${namehash('OpenSea.eth')}`);
+  });
+
+  it('a canonical name evicts only its own entries', async () => {
+    const { svc, fakes } = makeService({ requireAuth: false, allowUnauthenticated: true });
+    await svc.handleWebhook(makeCtx(JSON.stringify(validEvent({ name: 'opensea.eth' }))));
+    expect(fakes.metadataCacheKv.delete).toHaveBeenCalledTimes(4);
+  });
+});
+
 describe('WebhookService (zigens contract)', () => {
   describe('no auth required', () => {
     it('accepts a valid payload and invalidates caches', async () => {

@@ -134,11 +134,14 @@ export class MetadataCacheService {
   // list() page cap).
   async invalidate(name: string): Promise<void> {
     try {
+      // A name that is not canonical is also a token of its own, keyed on its
+      // namehash as given (see buildCacheKey).
       const canonical = canonicalizeName(name);
       const keys = SUPPORTED_NETWORKS.flatMap((network) =>
-        (['registry', 'namewrapper'] as const).map(
-          (registryType) => buildCacheKey(network, registryType, canonical),
-        ),
+        (['registry', 'namewrapper'] as const).flatMap((registryType) => [
+          buildCacheKey(network, registryType, canonical),
+          ...(name !== canonical ? [buildCacheKey(network, registryType, name, { asGiven: true })] : []),
+        ]),
       );
       await Promise.all(keys.map((k) => this.kv.delete(k)));
     } catch (err) {
