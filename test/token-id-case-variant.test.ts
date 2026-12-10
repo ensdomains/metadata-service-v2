@@ -359,6 +359,41 @@ describe('an expiry verdict belongs to one token only (C8)', () => {
   });
 });
 
+describe('a v2 registry token whose name is not canonical', () => {
+  // A user registry under wren.eth, holding the label "Sub" as given. The
+  // indexer keys v2 records on the namehash as given (as zigens does).
+  const USER_REGISTRY = '0x3333333333333333333333333333333333333333';
+  const NAME = 'Sub.wren.eth'; // no sub.wren.eth is registered
+
+  it('is served from its own node, masked, through resolveV2RegistryToken', async () => {
+    register(NAME, '2040-01-01T00:00:00Z');
+    const v2 = vi.mocked(BlockchainService.prototype.isV2Configured).mockReturnValue(true);
+    const isRegistry = vi.spyOn(IndexerService.prototype, 'isRegistry').mockImplementation(async (addr: string) => addr === USER_REGISTRY);
+    // The chain names the registry by where it hangs: wren.eth.
+    const registryName = vi.spyOn(BlockchainService.prototype, 'findCanonicalRegistryName').mockResolvedValue('wren.eth');
+    const byTokenId = vi.spyOn(IndexerService.prototype, 'getDomainByTokenId').mockImplementation(async (_id, registry) =>
+      ({ domain: registry === USER_REGISTRY ? records.get(namehashAsGiven(NAME))! : null, usedFallback: false }));
+    getDomainByNamehash.mockClear();
+    try {
+      const tokenId = BigInt(labelhash('Sub')).toString();
+      const res = await get(`/mainnet/${USER_REGISTRY}/${tokenId}`);
+      expect(res.status).toBe(200);
+      const meta = await json(res);
+      expect(meta).toMatchObject({ name: short(namehashAsGiven(NAME)), is_normalized: false, url: null });
+      expect(meta.background_image).toBeUndefined();
+      expect(meta.image).toBe(`http://localhost/mainnet/${USER_REGISTRY}/${tokenId}/image`);
+      expect(getDomainByNamehash).toHaveBeenCalledWith(namehashAsGiven(NAME));
+      expect(byTokenId).toHaveBeenCalled();
+      expect([...store.keys()]).toContain(`meta:v2:mainnet:registry:sub.wren.eth:${namehashAsGiven(NAME)}`);
+    } finally {
+      v2.mockReturnValue(false);
+      isRegistry.mockRestore();
+      registryName.mockRestore();
+      byTokenId.mockRestore();
+    }
+  });
+});
+
 // Last: the outage trips the indexer breaker for the rest of this file.
 describe('token-id errors are unchanged (C11)', () => {
   it.each(['abc', '0x', '-1', (2n ** 256n).toString()])('a malformed id %s is a 400', async (id) => {
