@@ -9,9 +9,9 @@ import { UpstreamError } from '../src/services/errors';
 import type { IndexerDomain, IndexerService } from '../src/services/indexer';
 
 // WEB-2227: a token whose name is a case or look-alike variant of a registered
-// name (OpenSea.eth) is its own D1 row, keyed on its namehash as given. It used
-// to be read and written as opensea.eth's row, so the D1 fallback could serve
-// either one's data for the other. Real SQLite with the migrations' schema.
+// name (OpenSea.eth) has its own D1 row, keyed on its namehash as given, and
+// the D1 fallback serves each token from its own row. Real SQLite with the
+// migrations' schema.
 
 const nodeRequire = createRequire(import.meta.url);
 let DatabaseSync: typeof import('node:sqlite').DatabaseSync | null = null;
