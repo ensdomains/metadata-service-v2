@@ -150,10 +150,6 @@ export const NETWORKS = {
     fallbackRpcEnvKeys: ['MAINNET_FALLBACK_RPC_1', 'MAINNET_FALLBACK_RPC_2', 'MAINNET_FALLBACK_RPC_3'],
     defaultFallbackRpcs: ['https://ethereum.publicnode.com', 'https://rpc.ankr.com/eth', 'https://cloudflare-eth.com'],
     contracts: v1Contracts(mainnetChain),
-    // The mainnet UR proxy still runs the v1 UniversalResolver until the DAO
-    // proposal upgrades it: ROOT_REGISTRY() reverts until then, so
-    // BlockchainService walks the registries itself and switches over on its
-    // own once the probe answers.
     v2: v2Contracts(mainnetChain),
   },
   sepolia: {

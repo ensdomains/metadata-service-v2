@@ -184,9 +184,9 @@ describe('getRegistryHierarchy blockchain tier outage taxonomy', () => {
 });
 
 // ---------------------------------------------------------------------------
-// getResolverHierarchical / getV2NameRecord (src/services/blockchain.ts)
+// getV2NameRecord (src/services/blockchain.ts)
 // ---------------------------------------------------------------------------
-describe('getResolverHierarchical RPC-failure error contract', () => {
+describe('getV2NameRecord RPC-failure error contract', () => {
   const REGISTRIES = {
     root: '0x1111111111111111111111111111111111111111' as `0x${string}`,
     eth: '0x2222222222222222222222222222222222222222' as `0x${string}`,
@@ -199,37 +199,9 @@ describe('getResolverHierarchical RPC-failure error contract', () => {
     });
   }
 
+  // What executeWithFallback throws once every client has failed.
   const rpcExhausted = () =>
-    new Error('All RPC clients failed for sepolia. Last error: fetch failed');
-
-  it('first-label RPC exhaustion throws UpstreamError instead of returning 0x0', async () => {
-    // regression: catch→break coerced a total RPC outage into resolver=0x0
-    const svc = makeBlockchainService();
-    vi.spyOn(svc, 'getV2Registries').mockResolvedValue(REGISTRIES);
-    // Every executeWithFallback call = all clients exhausted (flaky RPC).
-    vi.spyOn(svc, 'executeWithFallback').mockRejectedValue(rpcExhausted());
-
-    await expect(svc.getResolverHierarchical('sepolia', 'foo.eth')).rejects.toBeInstanceOf(UpstreamError);
-  });
-
-  it('mid-walk RPC exhaustion throws UpstreamError instead of a stale parent resolver', async () => {
-    // regression: mid-walk failure returned the parent label's resolver as if final
-    const svc = makeBlockchainService();
-    vi.spyOn(svc, 'getV2Registries').mockResolvedValue(REGISTRIES);
-    const PARENT_RESOLVER = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
-    let call = 0;
-    vi.spyOn(svc, 'executeWithFallback').mockImplementation(async () => {
-      call++;
-      if (call === 1) {
-        // label 'eth' on root registry succeeds: has a resolver + a subregistry
-        return { result: { subregistry: REGISTRIES.eth, resolver: PARENT_RESOLVER }, usedFallback: false } as never;
-      }
-      throw rpcExhausted(); // label 'foo' on eth registry: all clients exhausted
-    });
-
-    await expect(svc.getResolverHierarchical('sepolia', 'foo.eth')).rejects.toBeInstanceOf(UpstreamError);
-    expect(call).toBeGreaterThanOrEqual(2);
-  });
+    new UpstreamError('All RPC clients failed for sepolia. Last error: fetch failed');
 
   it('getV2NameRecord for a v2-REGISTERED 2LD with flaky RPC throws UpstreamError, not resolver=0x0', async () => {
     // regression: a v2-registered name was served with a fabricated zero resolver during an RPC outage
@@ -242,8 +214,7 @@ describe('getResolverHierarchical RPC-failure error contract', () => {
       owner: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
     });
     vi.spyOn(svc, 'isUnmigratedName').mockResolvedValue(false);
-    // From here the RPC turns flaky: UR findResolver AND the hierarchical walk
-    // both exhaust all clients.
+    // From here the RPC turns flaky: UR findResolver exhausts all clients.
     vi.spyOn(svc, 'executeWithFallback').mockRejectedValue(rpcExhausted());
 
     await expect(svc.getV2NameRecord('sepolia', 'foo.eth')).rejects.toBeInstanceOf(UpstreamError);
