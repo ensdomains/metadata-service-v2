@@ -359,11 +359,21 @@ export class SyncService {
 
     try {
       // Find stale records for each operation type
-      const [staleDomains, staleMigrations, staleHierarchies] = await Promise.all([
-        this.d1.findStaleRecords('domains', this.config.staleThreshold),
+      const [staleDomainRows, staleMigrations, staleHierarchies] = await Promise.all([
+        this.d1.findStaleDomains(this.config.staleThreshold),
         this.d1.findStaleRecords('migration', this.config.staleThreshold),
         this.d1.findStaleRecords('hierarchy', this.config.staleThreshold),
       ]);
+
+      // A token's own row is refreshed by its node: a name lookup lowercases
+      // it into the registered name's record, which would leave this row stale
+      // and selected again on every run.
+      const isTokenOwnRow = (row: { id: string; name: string }) =>
+        row.name !== canonicalizeName(row.name) && row.id === namehashAsGiven(row.name);
+      const staleDomains = staleDomainRows.filter((row) => !isTokenOwnRow(row)).map((row) => row.name);
+      for (const row of staleDomainRows.filter(isTokenOwnRow)) {
+        results.push(await this.syncDomain(row.name, true, undefined, { asGiven: true }));
+      }
 
       // Sync stale domains in batches
       if (staleDomains.length > 0) {
@@ -391,7 +401,7 @@ export class SyncService {
         results.push(result);
       }
 
-      console.log(`Background sync completed: ${staleDomains.length} domains, ${staleMigrations.length} migrations, ${staleHierarchies.length} hierarchies`);
+      console.log(`Background sync completed: ${staleDomainRows.length} domains, ${staleMigrations.length} migrations, ${staleHierarchies.length} hierarchies`);
 
     } catch (error) {
       console.error('Background sync failed:', error);

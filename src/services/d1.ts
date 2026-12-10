@@ -417,6 +417,15 @@ export class D1Service {
   }
 
   // Cache-like operations for fast lookups
+  // Stale domain rows with their key: a token's own row (asGiven) is keyed on
+  // its namehash as given, which its name alone cannot tell apart from a row
+  // written under a mixed-case spelling before names were canonicalized.
+  async findStaleDomains(maxAge: number): Promise<Array<{ id: string; name: string }>> {
+    const stmt = this.db.prepare('SELECT id, name FROM domains WHERE network = ?1 AND last_updated < ?2');
+    const result = await stmt.bind(this.network, Date.now() - maxAge).all<{ id: string; name: string }>();
+    return result.results || [];
+  }
+
   async findStaleRecords(operation: 'domains' | 'migration' | 'hierarchy', maxAge: number): Promise<string[]> {
     const cutoff = Date.now() - maxAge;
 

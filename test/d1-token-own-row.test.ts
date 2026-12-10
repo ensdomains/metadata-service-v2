@@ -47,7 +47,8 @@ function sqliteD1() {
     first: async () => sqlite.prepare(sql).get(...(params as never[])) ?? null,
     all: async () => ({ results: sqlite.prepare(sql).all(...(params as never[])), success: true, meta: {} }),
   });
-  return { sqlite, db: { prepare: (sql: string) => stmt(sql) } as unknown as D1Database };
+  const batch = async (stmts: Array<{ run: () => Promise<unknown> }>) => Promise.all(stmts.map((st) => st.run()));
+  return { sqlite, db: { prepare: (sql: string) => stmt(sql), batch } as unknown as D1Database };
 }
 
 type Fallback = { getDomainMetadata: ReturnType<typeof vi.fn>; getDomainMetadataByNode: ReturnType<typeof vi.fn> };
@@ -133,5 +134,41 @@ describe.skipIf(!DatabaseSync)('a case-variant token in D1 (C6)', () => {
     await d1.storeDomain(record(REAL, REAL_EXPIRY), 'ensnode');
     expect((await d1.getDomain(VARIANT))?.name).toBe(REAL);
     expect(await d1.getDomain(VARIANT, { asGiven: true })).toBeNull();
+  });
+});
+
+describe.skipIf(!DatabaseSync)('the stale sync and a token\'s own row', () => {
+  it('refreshes it by its node, not as the registered name, and does not select it again', async () => {
+    const { sqlite, db } = sqliteD1();
+    const d1 = new D1Service(db, 'mainnet');
+    await d1.storeDomain(record(REAL, REAL_EXPIRY), 'ensnode');
+    await d1.storeDomain(record(VARIANT, VARIANT_EXPIRY), 'ensnode', { asGiven: true });
+    sqlite.prepare('UPDATE domains SET last_updated = ?').run(Date.now() - 2 * DEFAULT_SYNC_CONFIG.staleThreshold);
+
+    const RENEWED = Date.parse('2030-01-01T00:00:00Z');
+    const indexer = {
+      // By node: each token's own record (the variant has since been renewed).
+      getDomainByNamehash: vi.fn(async (node: string) => ({
+        domain: node === namehashAsGiven(VARIANT) ? record(VARIANT, RENEWED) : null, usedFallback: false,
+      })),
+      // By name, as the indexer does it: lowercased.
+      getDomains: vi.fn(async (names: string[]) => ({
+        domains: names.map((n) => record(n.toLowerCase(), REAL_EXPIRY)), usedFallback: false,
+      })),
+      getMigrationStatus: vi.fn(async () => ({ status: null, usedFallback: false })),
+      getHierarchy: vi.fn(async () => ({ hierarchy: null, usedFallback: false })),
+    };
+    const sync = new SyncService(d1, indexer as unknown as IndexerService, DEFAULT_SYNC_CONFIG);
+
+    await sync.syncStaleRecords();
+
+    expect(indexer.getDomainByNamehash).toHaveBeenCalledWith(namehashAsGiven(VARIANT));
+    expect(indexer.getDomains.mock.calls.flat(2)).toEqual([REAL]); // never the variant's name
+    const rows = sqlite.prepare('SELECT id, name, expiry_date FROM domains ORDER BY name').all();
+    expect(rows).toEqual([
+      { id: namehashAsGiven(VARIANT), name: VARIANT, expiry_date: String(RENEWED / 1000) },
+      { id: namehashAsGiven(REAL), name: REAL, expiry_date: String(REAL_EXPIRY / 1000) },
+    ]);
+    expect(await d1.findStaleDomains(DEFAULT_SYNC_CONFIG.staleThreshold)).toEqual([]);
   });
 });
