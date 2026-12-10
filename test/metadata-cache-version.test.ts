@@ -61,7 +61,27 @@ describe('metadata cache version', () => {
 
     expect(res.cacheStatus).toBe('miss');
     expect(res.metadata).toBe(current);
-    expect(kv.store.has('meta:v1:mainnet:registry:nick.eth')).toBe(true);
+    expect(kv.store.has('meta:v2:mainnet:registry:nick.eth')).toBe(true);
+  });
+
+  it('does not serve a v1 entry written while the mainnet indexer was stalled (WEB-2369)', async () => {
+    const kv = makeKv({
+      'meta:v1:mainnet:registry:nick.eth': JSON.stringify({
+        metadata: metadataWithStatus('nick.eth', 'Unmigrated', DEFAULT_PUBLIC_BASE_URL),
+        createdAt: Date.now() - 60_000,
+        softTtl: 3600,
+        migrationStatus: 'unmigrated',
+      }),
+    });
+    const current = metadataWithStatus('nick.eth', 'Migrated', DEFAULT_PUBLIC_BASE_URL);
+    const ctx = makeCtx();
+
+    const res = await new MetadataCacheService(kv).get('mainnet', 'registry', 'nick.eth', ctx, async () => current);
+    await ctx.drain();
+
+    expect(res.cacheStatus).toBe('miss');
+    expect(res.metadata).toBe(current);
+    expect(kv.store.has('meta:v2:mainnet:registry:nick.eth')).toBe(true);
   });
 });
 
