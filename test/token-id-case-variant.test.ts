@@ -113,8 +113,7 @@ const json = async (res: Response) => (await res.json()) as Meta;
 const expiryOf = (m: Meta) => m.attributes.find((a) => a.trait_type === 'Expiration Date')?.value;
 
 const getDomainByNamehash = vi.fn(async (node: string) => ({ domain: records.get(node.toLowerCase()) ?? null, usedFallback: false }));
-// As the indexers do it: a name lookup lowercases, which lands a case variant
-// on the registered name's record.
+// As the indexers do it: a name lookup lowercases the name.
 const getDomain = vi.fn(async (name: string) => ({ domain: records.get(namehashAsGiven(name.toLowerCase())) ?? null, usedFallback: false }));
 // Every registrar token read, for the whole file: a live verdict is cached per
 // token, so a later test of the same token may not read again.
@@ -170,7 +169,7 @@ describe.each(routes)('the $route token of a case or look-alike variant', ({ con
     const variantPath = `/mainnet/${contract}/${token(variant)}`;
     const realPath = `/mainnet/${contract}/${token('opensea.eth')}`;
 
-    it('is masked as its own token id, not shown as opensea.eth (C1, C2, C3)', async () => {
+    it('is shown as its own masked token id (C1, C2, C3)', async () => {
       const res = await get(variantPath);
       expect(res.status).toBe(200);
       const meta = await json(res);
@@ -216,7 +215,7 @@ describe.each(routes)('the $route token of a case or look-alike variant', ({ con
       expect(avatarLookups).not.toHaveBeenCalled();
     });
 
-    it("draws opensea.eth's avatar on opensea.eth's card only, never on its own (C4)", async () => {
+    it("draws its own card without an avatar, and opensea.eth's card with opensea.eth's avatar (C4)", async () => {
       const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
       avatarLookups.mockImplementation((async (name: string) =>
         (name === 'opensea.eth' ? { buffer: png, mimeType: 'image/png' } : null)) as never);
@@ -235,7 +234,7 @@ describe.each(routes)('the $route token of a case or look-alike variant', ({ con
       }
     });
 
-    it.each(['real first', 'variant first'])('keeps its own cache entry apart from opensea.eth (%s) (C5, C9)', async (order) => {
+    it.each(['real first', 'variant first'])('has its own cache entry (%s) (C5, C9)', async (order) => {
       const paths = order === 'real first' ? [realPath, variantPath] : [variantPath, realPath];
       for (const p of paths) await get(p); // cold, written back
       const variantMeta = await json(await get(variantPath));
@@ -256,7 +255,7 @@ describe.each(routes)('the $route token of a case or look-alike variant', ({ con
 });
 
 describe('the registered name keeps its metadata (C9, C10)', () => {
-  it.each(routes)('the $route token of opensea.eth is the real name', async ({ contract, token }) => {
+  it.each(routes)('the $route token of opensea.eth has its name, link, card and expiry', async ({ contract, token }) => {
     const meta = await json(await get(`/mainnet/${contract}/${token('opensea.eth')}`));
     expect(meta).toMatchObject({
       name: 'opensea.eth',
@@ -268,7 +267,7 @@ describe('the registered name keeps its metadata (C9, C10)', () => {
     expect(expiryOf(meta)).toBe(REAL_EXPIRY);
   });
 
-  it.each(['registry', 'namewrapper'])('the %s name route still reads OpenSea.eth as opensea.eth', async (type) => {
+  it.each(['registry', 'namewrapper'])('the %s name route serves OpenSea.eth as opensea.eth', async (type) => {
     const lower = await json(await get(`/mainnet/${type}/opensea.eth`));
     store.clear();
     const mixed = await json(await get(`/mainnet/${type}/OpenSea.eth`));

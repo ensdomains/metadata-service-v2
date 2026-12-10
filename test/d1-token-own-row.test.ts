@@ -138,7 +138,7 @@ describe.skipIf(!DatabaseSync)('a case-variant token in D1 (C6)', () => {
 });
 
 describe.skipIf(!DatabaseSync)('the stale sync and a token\'s own row', () => {
-  it('refreshes it by its node, not as the registered name, and does not select it again', async () => {
+  it('refreshes it by its node and leaves no stale row', async () => {
     const { sqlite, db } = sqliteD1();
     const d1 = new D1Service(db, 'mainnet');
     await d1.storeDomain(record(REAL, REAL_EXPIRY), 'ensnode');
