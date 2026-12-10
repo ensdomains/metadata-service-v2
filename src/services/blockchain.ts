@@ -23,7 +23,7 @@ import {
 import { ccipBudgetedHttp, guardedCcipRequest } from './ccip-request';
 import { NETWORKS, SUPPORTED_NETWORKS, type EnsChain, type NetworkName, type V1Contracts, type V2Contracts } from '../config/networks';
 import type { NetworkConfig } from '../types';
-import { labelhash, canonicalizeName, dnsDecodeName, eth2ldLabel, isEmptyAddress } from '../utils/ens';
+import { labelhash, canonicalizeName, dnsDecodeName, eth2ldLabel, isEmptyAddress, type AsGivenOption } from '../utils/ens';
 import { RequestDeadlineError, UpstreamError } from './errors';
 import {
   beginRpcAttempt,
@@ -476,15 +476,16 @@ export class BlockchainService {
   // Error contract: THROWS UpstreamError when the chain cannot be read (all RPCs
   // failed) — callers must decide their own safe degradation instead of this
   // function silently coercing an outage to `unmigrated`.
-  async isUnmigratedName(network: NetworkName, name: string): Promise<boolean> {
+  async isUnmigratedName(network: NetworkName, name: string, opts?: AsGivenOption): Promise<boolean> {
     const registries = await this.getV2Registries(network);
     // v2 not deployed on this network (placeholders) → everything is v1.
     if (!registries) return true;
 
     // labelhash is case-sensitive but ENS names are not: hash the canonical label,
     // like the UR paths below — a raw mixed-case label would read the wrong slot
-    // and misclassify a live v2 name as unmigrated.
-    const label = eth2ldLabel(canonicalizeName(name));
+    // and misclassify a live v2 name as unmigrated. A token's own name (asGiven)
+    // is that slot on purpose.
+    const label = eth2ldLabel(opts?.asGiven ? name : canonicalizeName(name));
     if (!label) return true; // non-.eth (or bare "eth") — no ETHRegistry entry
 
     try {
@@ -514,12 +515,13 @@ export class BlockchainService {
   async getV2Registration(
     network: NetworkName,
     name: string,
+    opts?: AsGivenOption,
   ): Promise<{ status: number; expiry: bigint; owner: string } | null> {
     const registries = await this.getV2Registries(network);
     if (!registries) return null;
 
     // Canonical label — same case-sensitivity constraint as isUnmigratedName.
-    const label = eth2ldLabel(canonicalizeName(name));
+    const label = eth2ldLabel(opts?.asGiven ? name : canonicalizeName(name));
     if (!label) return null;
 
     try {

@@ -3,7 +3,7 @@ import type { IndexerService, IndexerDomain, IndexerMigrationStatus } from './in
 import type { SharedBreakerState } from './breaker-state';
 import { type BlockchainService, CONTRACTS } from './blockchain';
 import type { ResolverService, NameData } from './resolver';
-import { namehash, canonicalizeName, validateEnsName, isEmptyAddress } from '../utils/ens';
+import { namehash, namehashAsGiven, canonicalizeName, validateEnsName, isEmptyAddress } from '../utils/ens';
 import { type NetworkName } from '../types';
 import { NotFoundError, RequestDeadlineError, UpstreamError, InvalidNameError } from './errors';
 
@@ -85,7 +85,8 @@ export class FallbackService {
     operation: {
       indexerV2: () => Promise<T>;
       indexerV1?: () => Promise<T>;
-      blockchain: () => Promise<T>;
+      // Omitted for a lookup the chain tier cannot answer.
+      blockchain?: () => Promise<T>;
     },
     operationName: string
   ): Promise<FallbackResult<T>> {
@@ -157,7 +158,7 @@ export class FallbackService {
 
     // Fallback to blockchain if indexerV2 failed or is disabled
     // No retries here — BlockchainService.executeWithFallback already cycles through RPC endpoints
-    if (this.config.blockchain.enabled) {
+    if (this.config.blockchain.enabled && operation.blockchain) {
       try {
         const data = await operation.blockchain();
         return {
@@ -308,6 +309,47 @@ export class FallbackService {
       },
       'getDomain'
     );
+  }
+
+  // A token's own domain record, for a name that is not in canonical form (see
+  // AsGivenOption): looked up by its namehash as given, never by name, which
+  // the indexers lowercase into the registered name's record. There is no chain
+  // tier (its readers canonicalize): indexers missing is a not-found, an
+  // indexer outage still an UpstreamError. A miss while the breaker skipped the
+  // primary index is no answer either, since no chain tier backs it: that is
+  // an UpstreamError too (503, or the D1 row), never a 404 for a token that
+  // resolveTokenId just found.
+  async getDomainMetadataByNode(name: string) {
+    if (!validateEnsName(name)) {
+      throw new InvalidNameError();
+    }
+    const node = namehashAsGiven(name);
+    const byNode = async (indexer: IndexerService, tier: string) => {
+      const { domain } = await indexer.getDomainByNamehash(node);
+      if (domain === undefined) {
+        throw new UpstreamError(`Malformed ${tier} response for ${node}: no domain field`);
+      }
+      if (!domain) {
+        throw new NotFoundError(`Domain ${node} not found in ${tier}`);
+      }
+      // The record is the token's: keep its name as given.
+      return { ...domain, name };
+    };
+
+    try {
+      return await this.executeWithFallback<IndexerDomain>(
+        {
+          indexerV2: () => byNode(this.indexerV2, 'indexerV2'),
+          indexerV1: () => byNode(this.indexerV1!, 'indexerV1'),
+        },
+        'getDomainByNode'
+      );
+    } catch (error) {
+      if (error instanceof NotFoundError && !error.definitive) {
+        throw new UpstreamError(`getDomainByNode: primary index skipped for ${node}`, { cause: error });
+      }
+      throw error;
+    }
   }
 
   // Migration status fallback

@@ -2,7 +2,7 @@
 // Sits in front of MetadataService to avoid repeated ensnode/blockchain calls
 import type { MetadataResponse } from '../types/api';
 import { MIGRATION_STATUS } from '../types';
-import { canonicalizeName } from '../utils/ens';
+import { canonicalizeName, namehashAsGiven, type AsGivenOption } from '../utils/ens';
 import { SUPPORTED_NETWORKS } from '../config/networks';
 import { NotFoundError } from './errors';
 import { DomainExpiredError } from './metadata';
@@ -37,10 +37,19 @@ export interface MetadataCacheResult {
 // which cached live ENSv2 names as `unmigrated`.
 const METADATA_CACHE_VERSION = 'v2';
 
-export function buildCacheKey(network: string, registryType: string, identifier: string): string {
+export function buildCacheKey(
+  network: string,
+  registryType: string,
+  identifier: string,
+  opts?: AsGivenOption,
+): string {
   // Canonical (case-insensitive) name so mixed-case requests share one entry and
-  // the webhook's invalidation matches what the read path wrote.
-  return `meta:${METADATA_CACHE_VERSION}:${network}:${registryType}:${canonicalizeName(identifier)}`;
+  // the webhook's invalidation matches what the read path wrote. A token's own
+  // name that isn't canonical (asGiven) also keys on its namehash as given, as
+  // the image cache does, so it never shares the registered name's entry.
+  const canonical = canonicalizeName(identifier);
+  const asGiven = opts?.asGiven && identifier !== canonical ? `:${namehashAsGiven(identifier)}` : '';
+  return `meta:${METADATA_CACHE_VERSION}:${network}:${registryType}:${canonical}${asGiven}`;
 }
 
 function getTtlConfig(migrationStatus: string): TtlConfig {
@@ -71,8 +80,9 @@ export class MetadataCacheService {
     identifier: string,
     executionCtx: ExecutionContext,
     fetchMetadata: () => Promise<MetadataResponse>,
+    opts?: AsGivenOption,
   ): Promise<MetadataCacheResult> {
-    const cacheKey = buildCacheKey(network, registryType, identifier);
+    const cacheKey = buildCacheKey(network, registryType, identifier, opts);
     const start = Date.now();
 
     // --- KV lookup ---

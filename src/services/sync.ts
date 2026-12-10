@@ -1,7 +1,7 @@
 // Sync service for storing ensnode data in D1 for fast local queries
 import { D1Service } from './d1';
 import { IndexerService, type IndexerDomain } from './indexer';
-import { validateEnsName, canonicalizeName } from '../utils/ens';
+import { validateEnsName, canonicalizeName, namehashAsGiven, asGivenArg, type AsGivenOption } from '../utils/ens';
 import { MIGRATION_STATUS } from '../types';
 import { classifyV2IndexerRecord } from '../utils/migration';
 
@@ -29,13 +29,21 @@ export class SyncService {
 
   // Sync a single domain from ensnode to D1. `fetched` is the domain the caller
   // already read from the same indexer (getMetadata): it is stored as-is
-  // instead of being queried again.
-  async syncDomain(name: string, force: boolean = false, fetched?: IndexerDomain): Promise<SyncResult> {
+  // instead of being queried again. A token's own name (asGiven) is read and
+  // stored as its own row, without the follow-ups (migration status,
+  // hierarchy), which belong to the registered name.
+  async syncDomain(
+    name: string,
+    force: boolean = false,
+    fetched?: IndexerDomain,
+    opts?: AsGivenOption,
+  ): Promise<SyncResult> {
     const startTime = Date.now();
     let processed = 0;
     let stored = 0;
     let errors = 0;
     let lastError: string | undefined;
+    const asGiven = !!opts?.asGiven;
 
     try {
       if (!validateEnsName(name)) {
@@ -44,7 +52,7 @@ export class SyncService {
 
       // Check if we need to sync (unless forced)
       if (!force) {
-        const existing = await this.d1.getDomain(name);
+        const existing = await this.d1.getDomain(name, ...asGivenArg(asGiven));
         if (existing && (Date.now() - existing.last_updated) < this.config.staleThreshold) {
           return {
             operation: 'domains',
@@ -61,14 +69,17 @@ export class SyncService {
       // Fetch from ensnode, unless the caller already has the domain
       const { domain, usedFallback } = fetched
         ? { domain: fetched, usedFallback: false }
-        : await this.indexerV2.getDomain(name);
+        : asGiven
+          // By node: the indexer lowercases a name into the registered name's record.
+          ? await this.indexerV2.getDomainByNamehash(namehashAsGiven(name))
+          : await this.indexerV2.getDomain(name);
 
       if (domain) {
-        await this.d1.storeDomain(domain, 'ensnode');
+        await this.d1.storeDomain(domain, 'ensnode', ...asGivenArg(asGiven));
         stored = 1;
 
         // Also sync related data
-        await this.syncDomainRelatedData(name, domain);
+        if (!asGiven) await this.syncDomainRelatedData(name, domain);
 
         console.log(`Synced domain ${name} to D1${usedFallback ? ' (used fallback)' : ''}`);
       } else {
@@ -348,11 +359,21 @@ export class SyncService {
 
     try {
       // Find stale records for each operation type
-      const [staleDomains, staleMigrations, staleHierarchies] = await Promise.all([
-        this.d1.findStaleRecords('domains', this.config.staleThreshold),
+      const [staleDomainRows, staleMigrations, staleHierarchies] = await Promise.all([
+        this.d1.findStaleDomains(this.config.staleThreshold),
         this.d1.findStaleRecords('migration', this.config.staleThreshold),
         this.d1.findStaleRecords('hierarchy', this.config.staleThreshold),
       ]);
+
+      // A token's own row is refreshed by its node: a name lookup lowercases
+      // it into the registered name's record, which would leave this row stale
+      // and selected again on every run.
+      const isTokenOwnRow = (row: { id: string; name: string }) =>
+        row.name !== canonicalizeName(row.name) && row.id === namehashAsGiven(row.name);
+      const staleDomains = staleDomainRows.filter((row) => !isTokenOwnRow(row)).map((row) => row.name);
+      for (const row of staleDomainRows.filter(isTokenOwnRow)) {
+        results.push(await this.syncDomain(row.name, true, undefined, { asGiven: true }));
+      }
 
       // Sync stale domains in batches
       if (staleDomains.length > 0) {
@@ -380,7 +401,7 @@ export class SyncService {
         results.push(result);
       }
 
-      console.log(`Background sync completed: ${staleDomains.length} domains, ${staleMigrations.length} migrations, ${staleHierarchies.length} hierarchies`);
+      console.log(`Background sync completed: ${staleDomainRows.length} domains, ${staleMigrations.length} migrations, ${staleHierarchies.length} hierarchies`);
 
     } catch (error) {
       console.error('Background sync failed:', error);
