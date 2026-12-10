@@ -22,11 +22,11 @@ vi.mock('../src/utils/ens', async (importOriginal) => ({
 
 // Mock AvatarService
 vi.mock('../src/services/avatar', () => ({
-  AvatarService: vi.fn().mockImplementation(() => ({
+  AvatarService: vi.fn().mockImplementation(function () { return {
     getAvatarImage: vi.fn().mockResolvedValue(null),
     getTextRecord: vi.fn().mockResolvedValue(null),
     getAvatarBase64: vi.fn().mockResolvedValue(null),
-  })),
+  }; }),
 }));
 
 describe('ImageCacheService', () => {

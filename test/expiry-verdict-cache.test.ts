@@ -218,7 +218,8 @@ describe('checkExpiry verdict cache', () => {
 
     await svc.checkExpiry(name(1)); // the least recently used: dropped, so re-read
     expect(getV2Registration).toHaveBeenCalledTimes(EXPIRY_VERDICT_MAX_ENTRIES + 2);
-  });
+    // 10,000 lookups take 5-9s on CI runners with coverage.
+  }, 30_000);
 
   it('keys each verdict by namehash: the entry bound is also a memory bound, however long the names', async () => {
     // Not every route caps name length before checkExpiry (batch names, the

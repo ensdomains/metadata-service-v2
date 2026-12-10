@@ -689,7 +689,8 @@ describe.skipIf(!hasSqlite)('scheduled D1 retention', () => {
     });
     expect(runs.filter((sql) => sql.includes('DELETE FROM domains'))).toHaveLength(2);
     expect(names(sqlite, 'domains')).toEqual(['mainnet:fresh.eth']);
-  });
+    // Seeding and deleting 5,000 rows takes 3-6s on CI runners with coverage.
+  }, 30_000);
 
   it('stops at the chunk cap and reports the run incomplete', async () => {
     // A D1 that always reports a full chunk deleted.
