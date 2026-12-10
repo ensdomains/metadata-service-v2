@@ -25,7 +25,8 @@
   "dependencies": {
     "@adraffy/ens-normalize": "^1.11.0",
     "@ensdomains/ens-avatar": "2.0.0-alpha.4",
-    "@ensdomains/ensjs": "^3.7.0",
+    "@ensdomains/ensjs": "^5.4.2",
+    "@ensdomains/ensjs-abi": "^5.0.6",
     "@ensdomains/etherloom": "0.1.0-alpha.4",
     "@resvg/resvg-wasm": "^2.6.2",
     "adaptive-layout-composer": "https://github.com/ensdomains/adaptive-layout-composer/archive/6e85e0bbc113a7e0880afbd23b7fff8f477f401b.tar.gz",
@@ -44,13 +45,14 @@
     "@types/node": "^22.7.5",
     "@typescript-eslint/eslint-plugin": "^8.8.1",
     "@typescript-eslint/parser": "^8.8.1",
-    "@vitest/coverage-v8": "^2.1.9",
+    "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^9.12.0",
     "typescript": "^5.6.3",
-    "vitest": "^2.1.2",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2",
     "wrangler": "^4.149.0"
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.12.0"
   }
 }

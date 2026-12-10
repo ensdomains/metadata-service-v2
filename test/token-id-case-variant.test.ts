@@ -80,6 +80,8 @@ const env = {
   ENSNODE_SEPOLIA_V2_URL: 'https://zigens-sepolia.test/graphql',
   MAINNET_RPC_URL: 'https://rpc-mainnet.test',
   SEPOLIA_RPC_URL: 'https://rpc-sepolia.test',
+  // Self-links are built from PUBLIC_BASE_URL (http is allowed on localhost).
+  PUBLIC_BASE_URL: 'http://localhost',
   RATE_LIMIT_DISABLED: 'true',
   LOG_LEVEL: 'error',
 } as never;
@@ -113,7 +115,13 @@ const getDomainByNamehash = vi.fn(async (node: string) => ({ domain: records.get
 // As the indexers do it: a name lookup lowercases, which lands a case variant
 // on the registered name's record.
 const getDomain = vi.fn(async (name: string) => ({ domain: records.get(namehashAsGiven(name.toLowerCase())) ?? null, usedFallback: false }));
-const getExpiry = vi.fn(async (_network: string, hash: string) => BigInt(expiries.get(hash) ?? 0));
+// Every registrar token read, for the whole file: a live verdict is cached per
+// token, so a later test of the same token may not read again.
+const registrarReads: string[] = [];
+const getExpiry = vi.fn(async (_network: string, hash: string) => {
+  registrarReads.push(hash);
+  return BigInt(expiries.get(hash) ?? 0);
+});
 const avatarLookups = vi.fn(async () => null);
 
 beforeAll(() => {
@@ -174,7 +182,7 @@ describe.each(routes)('the $route token of a case or look-alike variant', ({ con
       expect(expiryOf(cold)).toBe(variantExpiry[variant]);
       expect(expiryOf(await json(warm))).toBe(variantExpiry[variant]);
       // The registrar was asked about the variant's own label.
-      expect(getExpiry).toHaveBeenCalledWith('mainnet', labelhash(variant.split('.')[0]));
+      expect(registrarReads).toContain(labelhash(variant.split('.')[0]));
     });
 
     it('has no background image, and its image is its own masked card (C4)', async () => {
@@ -235,8 +243,8 @@ describe.each(routes)('the $route token of a case or look-alike variant', ({ con
 
       const type = contract === NAME_WRAPPER ? 'namewrapper' : 'registry';
       expect([...store.keys()].filter((k) => k.startsWith('meta:')).sort()).toEqual([
-        `meta:mainnet:${type}:opensea.eth`,
-        `meta:mainnet:${type}:opensea.eth:${namehashAsGiven(variant)}`,
+        `meta:v2:mainnet:${type}:opensea.eth`,
+        `meta:v2:mainnet:${type}:opensea.eth:${namehashAsGiven(variant)}`,
       ]);
     });
   });
@@ -299,7 +307,7 @@ describe('an expiry verdict belongs to one token only (C8)', () => {
     register(lapses, '2040-01-01T00:00:00Z');
     register(stays, '2041-01-01T00:00:00Z');
     const path = (n: string) => `/mainnet/${NAME_WRAPPER}/${wrapperToken(n)}`;
-    const keyOf = (n: string) => `meta:mainnet:namewrapper:${n.toLowerCase()}${n === n.toLowerCase() ? '' : `:${namehashAsGiven(n)}`}`;
+    const keyOf = (n: string) => `meta:v2:mainnet:namewrapper:${n.toLowerCase()}${n === n.toLowerCase() ? '' : `:${namehashAsGiven(n)}`}`;
     for (const n of [lapses, stays]) expect((await get(path(n))).status).toBe(200);
     const cached = store.get(keyOf(stays));
     expect(cached).toBeDefined();

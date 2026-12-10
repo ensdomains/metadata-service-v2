@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, type Mock } from 'vitest';
 import { HttpRequestError } from 'viem';
 import { AvatarResolver, utils, type ChainClient, type Fetcher, type ReadContractParams } from '@ensdomains/ens-avatar';
 import { AvatarService } from '../src/services/avatar';
@@ -8,8 +8,8 @@ import { NETWORKS } from '../src/config/networks';
 // A minimal stand-in for @ensdomains/ens-avatar's AvatarResolver — only
 // getMetadata (and the chain client it reads the record through) is exercised
 // by getAvatarMeta.
-type FakeResolver = { getMetadata: ReturnType<typeof vi.fn>; client?: FakeClient };
-type FakeClient = { getEnsRecord: ReturnType<typeof vi.fn>; readContract: ReturnType<typeof vi.fn> };
+type FakeResolver = { getMetadata: Mock; client?: FakeClient };
+type FakeClient = { getEnsRecord: Mock; readContract: Mock };
 
 // A chain client whose `avatar` text record is `record`.
 const fakeClient = (record: string | null): FakeClient => ({

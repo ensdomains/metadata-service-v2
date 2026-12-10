@@ -1,18 +1,29 @@
 import {
   createPublicClient,
   PublicClient,
-  getContract,
+  Transport,
   ContractFunctionRevertedError,
   ContractFunctionZeroDataError,
   ExecutionRevertedError,
   HttpRequestError,
   RawContractError,
   TimeoutError,
+  type ReadContractParameters,
 } from 'viem';
+import { getResolver as ensGetResolver } from '@ensdomains/ensjs/public';
+import { getWrapperData as ensGetWrapperData } from '@ensdomains/ensjs/public/v1';
+import { getNameRegistryAddress, getOwner as ensGetOwnerV2 } from '@ensdomains/ensjs/public/v2';
+import type { ChainWithEns } from '@ensdomains/ensjs/chain';
+import { registryOwnerSnippet, registryResolverSnippet } from '@ensdomains/ensjs-abi/registry';
+import { baseRegistrarNameExpiresSnippet } from '@ensdomains/ensjs-abi/v1/baseRegistrar';
+import {
+  permissionedRegistryGetStateSnippet,
+  permissionedRegistryGetStatusSnippet,
+} from '@ensdomains/ensjs-abi/v2/permissionedRegistry';
 import { ccipBudgetedHttp, guardedCcipRequest } from './ccip-request';
-import { NETWORKS, SUPPORTED_NETWORKS, type NetworkName, type V1Contracts, type V2Contracts } from '../config/networks';
+import { NETWORKS, SUPPORTED_NETWORKS, type EnsChain, type NetworkName, type V1Contracts, type V2Contracts } from '../config/networks';
 import type { NetworkConfig } from '../types';
-import { namehash, labelhash, canonicalizeName, dnsEncodeName, dnsDecodeName, eth2ldLabel, isEmptyAddress, type AsGivenOption } from '../utils/ens';
+import { labelhash, canonicalizeName, dnsDecodeName, eth2ldLabel, isEmptyAddress, type AsGivenOption } from '../utils/ens';
 import { RequestDeadlineError, UpstreamError } from './errors';
 import {
   beginRpcAttempt,
@@ -28,199 +39,20 @@ import {
 // request deadline (request-budget.ts).
 const RPC_TIMEOUT_MS = 5_000;
 
+const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000' as const;
+
 // Per-network contract address lookups, derived from the central registry
-// (src/config/networks.ts). Typed by NetworkName so `CONTRACTS[network]` needs no cast.
+// (src/config/networks.ts, itself derived from ensjs). Typed by NetworkName so
+// `CONTRACTS[network]` needs no cast.
 export const CONTRACTS: Record<NetworkName, V1Contracts> =
   Object.fromEntries(SUPPORTED_NETWORKS.map((n) => [n, NETWORKS[n].contracts])) as Record<NetworkName, V1Contracts>;
 
 export const ENS_V2_CONTRACTS: Record<NetworkName, V2Contracts> =
   Object.fromEntries(SUPPORTED_NETWORKS.map((n) => [n, NETWORKS[n].v2])) as Record<NetworkName, V2Contracts>;
 
-// ABIs for ENS contracts
-export const ENS_REGISTRY_ABI = [
-  {
-    inputs: [{ name: 'node', type: 'bytes32' }],
-    name: 'resolver',
-    outputs: [{ name: '', type: 'address' }],
-    stateMutability: 'view',
-    type: 'function',
-  },
-  {
-    inputs: [{ name: 'node', type: 'bytes32' }],
-    name: 'owner',
-    outputs: [{ name: '', type: 'address' }],
-    stateMutability: 'view',
-    type: 'function',
-  },
-  {
-    inputs: [{ name: 'node', type: 'bytes32' }],
-    name: 'recordExists',
-    outputs: [{ name: '', type: 'bool' }],
-    stateMutability: 'view',
-    type: 'function',
-  },
-] as const;
-
-export const NAME_WRAPPER_ABI = [
-  {
-    inputs: [{ name: 'id', type: 'uint256' }],
-    name: 'ownerOf',
-    outputs: [{ name: '', type: 'address' }],
-    stateMutability: 'view',
-    type: 'function',
-  },
-  {
-    inputs: [{ name: 'node', type: 'bytes32' }],
-    name: 'isWrapped',
-    outputs: [{ name: '', type: 'bool' }],
-    stateMutability: 'view',
-    type: 'function',
-  },
-  {
-    // The token id (the node as an integer): getData(bytes32) does not exist.
-    inputs: [{ name: 'id', type: 'uint256' }],
-    name: 'getData',
-    outputs: [
-      { name: 'owner', type: 'address' },
-      { name: 'fuses', type: 'uint32' },
-      { name: 'expiry', type: 'uint64' },
-    ],
-    stateMutability: 'view',
-    type: 'function',
-  },
-] as const;
-
-// ENS v2 Registry ABI (PermissionedRegistry — shared by RootRegistry + ETHRegistry)
-export const REGISTRY_V2_ABI = [
-  {
-    inputs: [{ name: 'label', type: 'string' }],
-    name: 'getSubregistry',
-    outputs: [{ name: '', type: 'address' }],
-    stateMutability: 'view',
-    type: 'function',
-  },
-  {
-    inputs: [{ name: 'label', type: 'string' }],
-    name: 'getResolver',
-    outputs: [{ name: '', type: 'address' }],
-    stateMutability: 'view',
-    type: 'function',
-  },
-  {
-    inputs: [{ name: 'tokenId', type: 'uint256' }],
-    name: 'ownerOf',
-    outputs: [{ name: '', type: 'address' }],
-    stateMutability: 'view',
-    type: 'function',
-  },
-  {
-    inputs: [{ name: 'anyId', type: 'uint256' }],
-    name: 'getExpiry',
-    outputs: [{ name: '', type: 'uint64' }],
-    stateMutability: 'view',
-    type: 'function',
-  },
-  {
-    inputs: [{ name: 'anyId', type: 'uint256' }],
-    name: 'getStatus',
-    outputs: [{ name: '', type: 'uint8' }],
-    stateMutability: 'view',
-    type: 'function',
-  },
-  {
-    inputs: [{ name: 'anyId', type: 'uint256' }],
-    name: 'getState',
-    outputs: [
-      {
-        name: 'state',
-        type: 'tuple',
-        components: [
-          { name: 'status', type: 'uint8' },
-          { name: 'expiry', type: 'uint64' },
-          { name: 'latestOwner', type: 'address' },
-          { name: 'tokenId', type: 'uint256' },
-          { name: 'resource', type: 'uint256' },
-        ],
-      },
-    ],
-    stateMutability: 'view',
-    type: 'function',
-  },
-  {
-    inputs: [{ name: 'tokenId', type: 'uint256' }],
-    name: 'uri',
-    outputs: [{ name: '', type: 'string' }],
-    stateMutability: 'view',
-    type: 'function',
-  },
-  // String-keyed lookups (verified against the live sepolia ETHRegistry ABI via
-  // Sourcify). These take the LABEL string directly, sidestepping the
-  // tokenId-versioning scheme (tokenId = labelhash with the low 32 bits replaced
-  // by the token version), and are the preferred read path.
-  {
-    inputs: [{ name: 'label', type: 'string' }],
-    name: 'findExpiry',
-    outputs: [{ name: '', type: 'uint64' }],
-    stateMutability: 'view',
-    type: 'function',
-  },
-  {
-    inputs: [{ name: 'label', type: 'string' }],
-    name: 'findOwner',
-    outputs: [{ name: '', type: 'address' }],
-    stateMutability: 'view',
-    type: 'function',
-  },
-  {
-    inputs: [{ name: 'label', type: 'string' }],
-    name: 'findTokenId',
-    outputs: [{ name: '', type: 'uint256' }],
-    stateMutability: 'view',
-    type: 'function',
-  },
-] as const;
-
-// ENS v2 UniversalResolver ABI — the REAL IUniversalResolver interface
-// (ensdomains/ens-contracts universalResolver/IUniversalResolver.sol, as used by
-// contracts-v2 UniversalResolverV2). `findResolver` is a pure on-chain registry
-// traversal (no CCIP-Read); `resolve`/`reverse` are EIP-3668/CCIP-Read (viem's
-// readContract follows the OffchainLookup automatically).
-export const UNIVERSAL_RESOLVER_V2_ABI = [
-  {
-    inputs: [{ name: 'name', type: 'bytes' }],
-    name: 'findResolver',
-    outputs: [
-      { name: 'resolver', type: 'address' },
-      { name: 'node', type: 'bytes32' },
-      { name: 'resolverOffset', type: 'uint256' },
-    ],
-    stateMutability: 'view',
-    type: 'function',
-  },
-  {
-    inputs: [{ name: 'name', type: 'bytes' }, { name: 'data', type: 'bytes' }],
-    name: 'resolve',
-    outputs: [
-      { name: 'result', type: 'bytes' },
-      { name: 'resolver', type: 'address' },
-    ],
-    stateMutability: 'view',
-    type: 'function',
-  },
-  {
-    inputs: [{ name: 'lookupAddress', type: 'bytes' }, { name: 'coinType', type: 'uint256' }],
-    name: 'reverse',
-    outputs: [
-      { name: 'primary', type: 'string' },
-      { name: 'resolver', type: 'address' },
-      { name: 'reverseResolver', type: 'address' },
-    ],
-    stateMutability: 'view',
-    type: 'function',
-  },
-  // The live root registry this UR walks — the discovery anchor for the current
-  // v2 deployment (the registries move between redeployments; the UR proxy
-  // address does not).
+// @ensdomains/ensjs-abi has no snippet for these two views (yet), so they live
+// here until it does.
+export const UNIVERSAL_RESOLVER_ROOT_REGISTRY_ABI = [
   {
     inputs: [],
     name: 'ROOT_REGISTRY',
@@ -230,45 +62,10 @@ export const UNIVERSAL_RESOLVER_V2_ABI = [
   },
 ] as const;
 
-// ENS v2 UniversalHelper — the registry walks the UR dropped. `findExactOwner`
-// replaces the UR's old `findOwner`: owner of exactly the DNS-encoded name (any
-// depth), zero when unowned. `findCanonicalName` (also gone from the UR): the
-// DNS-encoded name a registry serves, empty when it has none.
-export const UNIVERSAL_HELPER_ABI = [
-  {
-    inputs: [{ name: 'name', type: 'bytes' }],
-    name: 'findExactOwner',
-    outputs: [{ name: '', type: 'address' }],
-    stateMutability: 'view',
-    type: 'function',
-  },
+export const UNIVERSAL_HELPER_CANONICAL_NAME_ABI = [
   {
     inputs: [{ name: 'registry', type: 'address' }],
     name: 'findCanonicalName',
-    outputs: [{ name: '', type: 'bytes' }],
-    stateMutability: 'view',
-    type: 'function',
-  },
-] as const;
-
-export const RESOLVER_ABI = [
-  {
-    inputs: [{ name: 'node', type: 'bytes32' }],
-    name: 'addr',
-    outputs: [{ name: '', type: 'address' }],
-    stateMutability: 'view',
-    type: 'function',
-  },
-  {
-    inputs: [{ name: 'node', type: 'bytes32' }, { name: 'key', type: 'string' }],
-    name: 'text',
-    outputs: [{ name: '', type: 'string' }],
-    stateMutability: 'view',
-    type: 'function',
-  },
-  {
-    inputs: [{ name: 'node', type: 'bytes32' }],
-    name: 'contenthash',
     outputs: [{ name: '', type: 'bytes' }],
     stateMutability: 'view',
     type: 'function',
@@ -324,6 +121,33 @@ function isRevert(error: unknown): boolean {
   return false;
 }
 
+/**
+ * ensjs actions want a client whose chain carries the ENS contracts
+ * (addEnsContracts). Our clients are built from exactly those chains
+ * (config/networks.ts), so the cast only restores what `PublicClient` erases.
+ */
+type EnsClient = PublicClient<Transport, ChainWithEns>;
+const asEnsClient = (client: PublicClient): EnsClient => client as unknown as EnsClient;
+
+/**
+ * A view of `client` with CCIP-read off. The bound `readContract` and `call`
+ * actions are dropped too: ensjs/viem's getAction() prefer them, and they
+ * close over the original (CCIP-enabled) client, so a plain `ccipRead: false`
+ * override would be ignored and an OffchainLookup could still reach an
+ * owner-chosen gateway.
+ */
+function clientWithoutCcipRead(client: PublicClient): EnsClient {
+  const view = { ...client, ccipRead: false } as Record<string, unknown>;
+  delete view.readContract;
+  delete view.call;
+  return view as unknown as EnsClient;
+}
+
+/** viem's readContract action, with the result typed by the caller. */
+async function read<T>(client: PublicClient, parameters: ReadContractParameters): Promise<T> {
+  return await client.readContract(parameters) as T;
+}
+
 export class BlockchainService {
   private clients: Map<NetworkName, PublicClient> = new Map();
   private fallbackClients: Map<NetworkName, PublicClient[]> = new Map();
@@ -358,7 +182,7 @@ export class BlockchainService {
       // to, keeps one retry for transient errors (429/5xx). deadlineFetch aborts
       // every RPC fetch at the request's deadline.
       this.clients.set(network, createPublicClient({
-        chain: def.chain,
+        chain: def.chain as EnsChain,
         // CCIP-read gateway URLs come from resolver contracts anyone can deploy,
         // and the transport bounds how many lookups they can chain.
         ccipRead: { request: guardedCcipRequest },
@@ -372,7 +196,7 @@ export class BlockchainService {
 
       this.fallbackClients.set(network, fallbackUrls.map((url, i) =>
         createPublicClient({
-          chain: def.chain,
+          chain: def.chain as EnsChain,
           ccipRead: { request: guardedCcipRequest },
           transport: ccipBudgetedHttp(url, {
             timeout: RPC_TIMEOUT_MS,
@@ -451,7 +275,7 @@ export class BlockchainService {
         lastError = error as Error;
         if (markEndpointFailures && unqueued && isTransportFailure(error)) markEndpointFailed(endpoint, lastError);
         console.warn(`Client ${i} failed for ${network}:`, error);
-        
+
         // If this is not the last client, continue to next
         if (i < clients.length - 1) {
           continue;
@@ -472,43 +296,6 @@ export class BlockchainService {
       `All RPC clients failed for ${network}. Last error: ${lastError?.message}`,
       { cause: lastError ?? undefined }
     );
-  }
-
-  // Get contract instance
-  getContract(
-    network: NetworkName,
-    contractType: 'registry' | 'registrar' | 'nameWrapper' | 'resolver',
-    address?: string
-  ) {
-    const client = this.getClient(network);
-    
-    // Ensure network is supported
-    if (!(network in CONTRACTS)) {
-      throw new Error(`Unsupported network for contracts: ${network}`);
-    }
-    
-    const contractAddress = address || CONTRACTS[network][contractType];
-
-    let abi;
-    switch (contractType) {
-      case 'registry':
-        abi = ENS_REGISTRY_ABI;
-        break;
-      case 'nameWrapper':
-        abi = NAME_WRAPPER_ABI;
-        break;
-      case 'resolver':
-        abi = RESOLVER_ABI;
-        break;
-      default:
-        throw new Error(`Unknown contract type: ${contractType}`);
-    }
-
-    return getContract({
-      address: contractAddress as `0x${string}`,
-      abi,
-      client,
-    });
   }
 
   // Health check for blockchain connectivity
@@ -554,10 +341,8 @@ export class BlockchainService {
   // address is the UpgradableUniversalResolverProxy vanity anchor. Discover the
   // live root/eth registries through it (UR.ROOT_REGISTRY() →
   // root.getSubregistry('eth')), cache per isolate with a TTL, and fall back to
-  // the last-known configured addresses when discovery fails. `urServesV2`
-  // records whether the proxy answered ROOT_REGISTRY(): until its upgrade it
-  // runs the v1 UR, whose findResolver would silently walk only the v1 registry.
-  private v2RegistryCache: Map<NetworkName, { root: `0x${string}`; eth: `0x${string}`; fetchedAt: number; urServesV2: boolean }> = new Map();
+  // the last-known configured addresses when discovery fails.
+  private v2RegistryCache: Map<NetworkName, { root: `0x${string}`; eth: `0x${string}`; fetchedAt: number }> = new Map();
   private static readonly V2_REGISTRY_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
   /** Whether ENS v2 is configured (deployed) on this network. A network with
@@ -582,24 +367,23 @@ export class BlockchainService {
     if (v2.universalResolver.startsWith('0x')) {
       try {
         const { result } = await this.executeWithFallback(network, async (client) => {
-          const ur = getContract({
-            address: v2.universalResolver as `0x${string}`,
-            abi: UNIVERSAL_RESOLVER_V2_ABI,
-            client,
-          });
-          // A revert is the proxy's answer, not an endpoint failure: it doesn't
-          // serve v2 (yet). Returned rather than thrown so the fallbacks don't
-          // ask again and a later endpoint's error can't hide it.
+          // A revert is the proxy's answer, not an endpoint failure (an
+          // implementation without ROOT_REGISTRY). Returned rather than thrown
+          // so the fallbacks don't ask again and a later endpoint's error
+          // can't hide it.
           let root: `0x${string}`;
           try {
-            root = await ur.read.ROOT_REGISTRY() as `0x${string}`;
+            root = await read<`0x${string}`>(client, {
+              address: v2.universalResolver as `0x${string}`,
+              abi: UNIVERSAL_RESOLVER_ROOT_REGISTRY_ABI,
+              functionName: 'ROOT_REGISTRY',
+            });
           } catch (error) {
             if (isRevert(error)) return null;
             throw error;
           }
-          const rootRegistry = getContract({ address: root, abi: REGISTRY_V2_ABI, client });
-          const eth = await rootRegistry.read.getSubregistry(['eth']) as `0x${string}`;
-          return { root, eth };
+          const eth = await getNameRegistryAddress(asEnsClient(client), { registryAddress: root, label: 'eth' });
+          return { root, eth: eth as `0x${string}` };
         }, { markEndpointFailures: true });
         if (result === null) {
           // Cache that for the TTL so every read doesn't re-probe, and keep the
@@ -608,15 +392,15 @@ export class BlockchainService {
             ? { root: v2.rootRegistry as `0x${string}`, eth: v2.ethRegistry as `0x${string}` }
             : null);
           if (known) {
-            console.warn(`[v2] UR ${v2.universalResolver} does not serve v2 on ${network} (ROOT_REGISTRY reverts) — using configured registries`);
-            this.v2RegistryCache.set(network, { root: known.root, eth: known.eth, fetchedAt: Date.now(), urServesV2: false });
+            console.warn(`[v2] UR ${v2.universalResolver} ROOT_REGISTRY() reverts on ${network} — using configured registries`);
+            this.v2RegistryCache.set(network, { root: known.root, eth: known.eth, fetchedAt: Date.now() });
             return { root: known.root, eth: known.eth };
           }
         } else if (!isEmptyAddress(result.eth)) {
-          this.v2RegistryCache.set(network, { ...result, fetchedAt: Date.now(), urServesV2: true });
+          this.v2RegistryCache.set(network, { ...result, fetchedAt: Date.now() });
           const known = v2.ethRegistry.toLowerCase();
           if (result.eth.toLowerCase() !== known) {
-            console.warn(`[v2] live eth registry ${result.eth} differs from configured ${v2.ethRegistry} on ${network} — using live (update config/networks.ts)`);
+            console.warn(`[v2] live eth registry ${result.eth} differs from the configured ${v2.ethRegistry} on ${network} — using live (update @ensdomains/ensjs)`);
           }
           return result;
         }
@@ -642,15 +426,6 @@ export class BlockchainService {
     return null;
   }
 
-  /** The configured UR proxy, once it has answered ROOT_REGISTRY() (it serves
-   *  v2); null otherwise, so callers walk the v2 registries themselves. */
-  private async getV2UniversalResolver(network: NetworkName): Promise<`0x${string}` | null> {
-    await this.getV2Registries(network);
-    return this.v2RegistryCache.get(network)?.urServesV2
-      ? ENS_V2_CONTRACTS[network].universalResolver as `0x${string}`
-      : null;
-  }
-
   /**
    * The canonical name of the v2 registry at `registry`, from the
    * UniversalHelper's findCanonicalName (contracts-v2 LibRegistry): it walks up
@@ -671,9 +446,13 @@ export class BlockchainService {
     const helper = ENS_V2_CONTRACTS[network].universalHelper;
     if (!helper.startsWith('0x')) return null;
     const { result } = await this.executeWithFallback(network, async (client) => {
-      const helperContract = getContract({ address: helper as `0x${string}`, abi: UNIVERSAL_HELPER_ABI, client });
       try {
-        return await helperContract.read.findCanonicalName([registry as `0x${string}`]) as `0x${string}`;
+        return await read<`0x${string}`>(client, {
+          address: helper as `0x${string}`,
+          abi: UNIVERSAL_HELPER_CANONICAL_NAME_ABI,
+          functionName: 'findCanonicalName',
+          args: [registry as `0x${string}`],
+        });
       } catch (error) {
         // A revert is the helper's answer (the address is not a registry), not
         // an endpoint failure.
@@ -711,8 +490,12 @@ export class BlockchainService {
 
     try {
       const { result: status } = await this.executeWithFallback(network, async (client) => {
-        const ethRegistry = getContract({ address: registries.eth, abi: REGISTRY_V2_ABI, client });
-        return await ethRegistry.read.getStatus([BigInt(labelhash(label))]) as number;
+        return await read<number>(client, {
+          address: registries.eth,
+          abi: permissionedRegistryGetStatusSnippet,
+          functionName: 'getStatus',
+          args: [BigInt(labelhash(label))],
+        });
       }, { markEndpointFailures: true });
       // Only REGISTERED(2) is truly on v2; AVAILABLE(0)/RESERVED(1) → unmigrated.
       return Number(status) !== 2;
@@ -747,10 +530,12 @@ export class BlockchainService {
       // accepts the raw labelhash (the registry canonicalizes internally;
       // verified against the live sepolia deployment).
       const { result: state } = await this.executeWithFallback(network, async (client) => {
-        const ethRegistry = getContract({ address: registries.eth, abi: REGISTRY_V2_ABI, client });
-        return await ethRegistry.read.getState([BigInt(labelhash(label))]) as {
-          status: number; expiry: bigint; latestOwner: string;
-        };
+        return await read<{ status: number; expiry: bigint; latestOwner: string }>(client, {
+          address: registries.eth,
+          abi: permissionedRegistryGetStateSnippet,
+          functionName: 'getState',
+          args: [BigInt(labelhash(label))],
+        });
       }, { markEndpointFailures: true });
       return { status: Number(state.status), expiry: state.expiry, owner: state.latestOwner };
     } catch (error) {
@@ -780,12 +565,10 @@ export class BlockchainService {
       // Subname: the 2LD's registry entry doesn't own it — resolve the actual
       // owner through the UniversalHelper's name-level walk. The walk runs
       // through subregistries the name chooses, so it never marks an endpoint.
-      const helper = ENS_V2_CONTRACTS[network].universalHelper;
-      if (helper.startsWith('0x')) {
-        const { result } = await this.executeWithFallback(network, async (client) => {
-          const helperContract = getContract({ address: helper as `0x${string}`, abi: UNIVERSAL_HELPER_ABI, client });
-          return await helperContract.read.findExactOwner([dnsEncodeName(canonicalizeName(name))]) as string;
-        });
+      if (ENS_V2_CONTRACTS[network].universalHelper.startsWith('0x')) {
+        const { result } = await this.executeWithFallback(network, (client) =>
+          ensGetOwnerV2(asEnsClient(client), { name: canonicalizeName(name) }),
+        );
         owner = result;
       }
     }
@@ -801,205 +584,83 @@ export class BlockchainService {
     };
   }
 
-  // Enhanced ENS resolution: get owner directly from registry
+  // Owner directly from the v1 registry (the node's owner, which is the
+  // NameWrapper contract for a wrapped name — callers read the wrapper's own
+  // data for the effective owner).
   async getOwner(network: NetworkName, node: string): Promise<string> {
-    return this.executeWithFallback(network, async (client) => {
-      const registry = getContract({
-        address: CONTRACTS[network].registry as `0x${string}`,
-        abi: ENS_REGISTRY_ABI,
-        client,
-      });
-
-      return await registry.read.owner([node as `0x${string}`]) as string;
-    }, { markEndpointFailures: true }).then(({ result }) => result);
+    return this.executeWithFallback(network, (client) => read<string>(client, {
+      address: CONTRACTS[network].registry as `0x${string}`,
+      abi: registryOwnerSnippet,
+      functionName: 'owner',
+      args: [node as `0x${string}`],
+    }), { markEndpointFailures: true }).then(({ result }) => result);
   }
 
-  // ENS v2: Get resolver with v2-aware routing logic
-  async getResolverV2(network: NetworkName, name: string): Promise<string> {
-    // Case 1: Unmigrated - use legacy v1 registry
-    if (await this.isUnmigratedName(network, name)) {
-      const node = namehash(name);
-      return await this.getResolver(network, node);
-    }
-
-    // Case 2: On v2 — prefer the UniversalResolver proxy's findResolver() (single
-    // canonical on-chain traversal, wildcard-aware); otherwise fall back to the
-    // manual registry walk from the live root registry.
-    const ur = await this.getV2UniversalResolver(network);
-    if (ur) {
-      try {
-        return await this.findResolverViaUniversalResolver(network, ur, name);
-      } catch (error) {
-        console.warn(`UniversalResolver findResolver failed for ${name}, falling back to traversal:`, error);
-      }
-    }
-    return await this.getResolverHierarchical(network, name);
-  }
-
-  // Resolve a name's resolver address via UniversalResolverV2.findResolver (the
-  // canonical on-chain registry traversal; no CCIP-Read). Takes a DNS-encoded name.
-  // The traversal runs through subregistries the name chooses, so it never
-  // marks an endpoint.
-  private async findResolverViaUniversalResolver(
+  /**
+   * NameWrapper data for a wrapped name: the effective owner (the wrapped
+   * token's owner), the raw fuses value, and the wrapper expiry in unix
+   * seconds (ensjs reports milliseconds). Null when the name is not wrapped.
+   * The NameWrapper is ENS's own contract, so a failure can mark the endpoint.
+   */
+  async getWrapperData(
     network: NetworkName,
-    universalResolver: `0x${string}`,
     name: string,
-  ): Promise<string> {
-    const dnsName = dnsEncodeName(canonicalizeName(name));
-    const { result } = await this.executeWithFallback(network, async (client) => {
-      const ur = getContract({
-        address: universalResolver,
-        abi: UNIVERSAL_RESOLVER_V2_ABI,
-        client,
-      });
-      const [resolver] = await ur.read.findResolver([dnsName]) as [string, string, bigint];
-      return resolver;
-    });
-    return result;
+  ): Promise<{ owner: string; fuses: number; expiry: bigint } | null> {
+    const { result } = await this.executeWithFallback(
+      network,
+      // ensjs hashes the name as given; canonicalize for the case-insensitive ledger.
+      (client) => ensGetWrapperData(asEnsClient(client), { name: canonicalizeName(name) }),
+      { markEndpointFailures: true },
+    );
+    if (!result) return null;
+    return {
+      owner: result.owner,
+      fuses: result.fuses.value,
+      expiry: result.expiry !== null ? result.expiry / 1000n : 0n,
+    };
   }
 
-  // ENS v2: Hierarchical resolver lookup (for v2 registries). Walks label-by-label
-  // from the live root registry (discovered via the UR anchor when available).
-  // Below .eth the registries are the name's choice, so the walk never marks
-  // an endpoint.
-  async getResolverHierarchical(network: NetworkName, name: string): Promise<string> {
-    const registries = await this.getV2Registries(network);
-    // v2 not configured on this network (placeholders) — nothing to walk.
-    if (!registries) return '0x0000000000000000000000000000000000000000';
-
-    const labels = name.split('.').reverse(); // ['eth', 'bar', 'foo']
-
-    let currentRegistry = registries.root;
-    let resolverAddress = '0x0000000000000000000000000000000000000000';
-
-    for (const label of labels) {
-      try {
-        const { result } = await this.executeWithFallback(network, async (client) => {
-          const registry = getContract({ address: currentRegistry, abi: REGISTRY_V2_ABI, client });
-          const [subregistry, resolver] = await Promise.all([
-            registry.read.getSubregistry([label]) as Promise<string>,
-            registry.read.getResolver([label]) as Promise<string>,
-          ]);
-          return { subregistry, resolver };
-        });
-
-        if (result.resolver !== '0x0000000000000000000000000000000000000000') {
-          resolverAddress = result.resolver; // Most specific wins
-        }
-
-        // If no subregistry, we're done (wildcard case)
-        if (result.subregistry === '0x0000000000000000000000000000000000000000') {
-          break;
-        }
-
-        currentRegistry = result.subregistry as `0x${string}`;
-      } catch (error) {
-        // executeWithFallback exhausted every RPC for this read. Returning a
-        // zero/partial resolver here would violate the module's error contract
-        // (outage must never be coerced to empty state) — let callers degrade.
-        throw new UpstreamError(
-          `v2 registry walk failed at label "${label}" for ${name} on ${network}`,
-          { cause: error },
-        );
-      }
-    }
-
-    return resolverAddress;
+  // Resolver address for a name, v1 or v2: the UniversalResolver's findResolver
+  // (one on-chain walk, wildcard-aware, falls through to the v1 registry for
+  // unmigrated names), with composite resolvers unwrapped by ensjs. Throws
+  // UpstreamError when no RPC can answer; an outage is never a zero resolver.
+  //
+  // findResolver is a pure on-chain walk, but unwrapping a composite resolver
+  // probes supportsInterface on the resolver the name's owner chose (WEB-1552).
+  // CCIP-read stays off for this call so an OffchainLookup answer there cannot
+  // send the request to an owner-chosen gateway; ensjs then treats the probe as
+  // "not composite" and returns the resolver as-is.
+  async getResolverV2(network: NetworkName, name: string): Promise<string> {
+    // ensjs hashes/looks up the name as given; ENS names are case-insensitive.
+    const canonical = canonicalizeName(name);
+    const { result } = await this.executeWithFallback(network, (client) =>
+      ensGetResolver(clientWithoutCcipRead(client), { name: canonical }),
+    );
+    return result ?? ZERO_ADDRESS;
   }
 
-  // Enhanced ENS resolution: get resolver address from registry (v1)
+  // Resolver address from the v1 registry (unmigrated names).
   async getResolver(network: NetworkName, node: string): Promise<string> {
-    return this.executeWithFallback(network, async (client) => {
-      const registry = getContract({
-        address: CONTRACTS[network].registry as `0x${string}`,
-        abi: ENS_REGISTRY_ABI,
-        client,
-      });
-
-      return await registry.read.resolver([node as `0x${string}`]) as string;
-    }, { markEndpointFailures: true }).then(({ result }) => result);
+    return this.executeWithFallback(network, (client) => read<string>(client, {
+      address: CONTRACTS[network].registry as `0x${string}`,
+      abi: registryResolverSnippet,
+      functionName: 'resolver',
+      args: [node as `0x${string}`],
+    }), { markEndpointFailures: true }).then(({ result }) => result);
   }
 
-  // Enhanced ENS resolution: get text record from resolver
-  async getText(network: NetworkName, resolverAddress: string, node: string, key: string): Promise<string> {
-    return this.executeWithFallback(network, async (client) => {
-      const resolver = getContract({
-        address: resolverAddress as `0x${string}`,
-        abi: RESOLVER_ABI,
-        client,
-      });
-
-      return await resolver.read.text([node as `0x${string}`, key]) as string;
-    }).then(({ result }) => result);
-  }
-
-  // Enhanced ENS resolution: get address record from resolver
-  async getAddr(network: NetworkName, resolverAddress: string, node: string, coinType: number = 60): Promise<string> {
-    return this.executeWithFallback(network, async (client) => {
-      const resolver = getContract({
-        address: resolverAddress as `0x${string}`,
-        abi: RESOLVER_ABI,
-        client,
-      });
-
-      if (coinType === 60) {
-        // ETH address (backwards compatibility)
-        return await resolver.read.addr([node as `0x${string}`]) as string;
-      } else {
-        // Multi-coin address - need different ABI for this
-        // For now, just return empty string for non-ETH addresses
-        return '';
-      }
-    }).then(({ result }) => result);
-  }
-
-  // Enhanced ENS resolution: get contenthash from resolver
-  async getContenthash(network: NetworkName, resolverAddress: string, node: string): Promise<string> {
-    return this.executeWithFallback(network, async (client) => {
-      const resolver = getContract({
-        address: resolverAddress as `0x${string}`,
-        abi: RESOLVER_ABI,
-        client,
-      });
-
-      const result = await resolver.read.contenthash([node as `0x${string}`]);
-      return result ? `0x${Buffer.from(result as any).toString('hex')}` : '0x';
-    }).then(({ result }) => result);
-  }
-
-  // Enhanced ENS resolution: check if name is wrapped
-  async isWrapped(network: NetworkName, node: string): Promise<boolean> {
-    try {
-      const owner = await this.getOwner(network, node);
-      return owner.toLowerCase() === CONTRACTS[network].nameWrapper.toLowerCase();
-    } catch (error) {
-      return false;
-    }
-  }
-
-  // Enhanced ENS resolution: get expiry date for .eth names (0n = no such
+  // Expiry for a .eth 2LD from the BaseRegistrar (unix seconds; 0n = no such
   // registration). THROWS UpstreamError when the chain cannot be read — both
   // callers deliberately degrade at their own level (resolveFromNetwork drops
   // just the expiry field; checkExpiry fails open), so an outage is a visible
   // per-caller decision rather than being coerced to "no expiry" here.
-  async getExpiry(network: NetworkName, labelhash: string): Promise<bigint> {
-    return this.executeWithFallback(network, async (client) => {
-      const registrar = getContract({
-        address: CONTRACTS[network].registrar as `0x${string}`,
-        abi: [
-          {
-            inputs: [{ name: 'id', type: 'uint256' }],
-            name: 'nameExpires',
-            outputs: [{ name: '', type: 'uint256' }],
-            stateMutability: 'view',
-            type: 'function',
-          },
-        ],
-        client,
-      });
-
-      return await registrar.read.nameExpires([BigInt(labelhash)]) as bigint;
-    }, { markEndpointFailures: true }).then(({ result }) => result);
+  async getExpiry(network: NetworkName, labelhashValue: string): Promise<bigint> {
+    return this.executeWithFallback(network, (client) => read<bigint>(client, {
+      address: CONTRACTS[network].registrar as `0x${string}`,
+      abi: baseRegistrarNameExpiresSnippet,
+      functionName: 'nameExpires',
+      args: [BigInt(labelhashValue)],
+    }), { markEndpointFailures: true }).then(({ result }) => result);
   }
 
   // Get network configuration

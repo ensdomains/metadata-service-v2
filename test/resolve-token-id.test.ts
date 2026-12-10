@@ -1,15 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { getAddress } from 'viem';
 import { MetadataService } from '../src/services/metadata';
-import { NETWORKS } from '../src/config/networks';
-import { CONTRACTS } from '../src/services/blockchain';
+import { CONTRACTS, ENS_V2_CONTRACTS } from '../src/services/blockchain';
 import { constructEthNameHash, Version, tokenIdToHex } from '../src/utils/ens';
 import { UpstreamError } from '../src/services/errors';
 
 // Mock all heavy dependencies
 vi.mock('graphql-request', () => ({
-  GraphQLClient: vi.fn().mockImplementation(() => ({
+  GraphQLClient: vi.fn().mockImplementation(function () { return {
     request: vi.fn(),
-  })),
+  }; }),
 }));
 
 const mockFindCanonicalRegistryName = vi.hoisted(() => vi.fn());
@@ -17,7 +17,7 @@ vi.mock('../src/services/blockchain', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/services/blockchain')>();
   return {
     ...actual,
-    BlockchainService: vi.fn().mockImplementation(() => ({
+    BlockchainService: vi.fn().mockImplementation(function () { return {
       getOwner: vi.fn(),
       getResolver: vi.fn(),
       healthCheck: vi.fn(),
@@ -27,27 +27,27 @@ vi.mock('../src/services/blockchain', async (importOriginal) => {
       getV2Registration: vi.fn().mockResolvedValue(null),
       isUnmigratedName: vi.fn().mockResolvedValue(true),
       findCanonicalRegistryName: mockFindCanonicalRegistryName,
-    })),
+    }; }),
   };
 });
 
 vi.mock('../src/services/resolver', () => ({
-  ResolverService: vi.fn().mockImplementation(() => ({
+  ResolverService: vi.fn().mockImplementation(function () { return {
     resolveName: vi.fn(),
     determineMigrationStatus: vi.fn().mockResolvedValue('unmigrated'),
-  })),
+  }; }),
 }));
 
 vi.mock('../src/services/d1', () => ({
-  D1Service: vi.fn().mockImplementation(() => ({
+  D1Service: vi.fn().mockImplementation(function () { return {
     getDomainData: vi.fn().mockResolvedValue(null),
     storeMigrationStatus: vi.fn(),
     updateSyncStatus: vi.fn(),
-  })),
+  }; }),
 }));
 
 vi.mock('../src/services/sync', () => ({
-  SyncService: vi.fn().mockImplementation(() => ({})),
+  SyncService: vi.fn().mockImplementation(function () { return {}; }),
   DEFAULT_SYNC_CONFIG: {},
 }));
 
@@ -56,7 +56,7 @@ const mockGetDomainByNamehash = vi.fn();
 const mockGetDomainByTokenId = vi.fn();
 const mockIsRegistry = vi.fn();
 vi.mock('../src/services/indexer', () => ({
-  IndexerService: vi.fn().mockImplementation(() => ({
+  IndexerService: vi.fn().mockImplementation(function () { return {
     getDomain: vi.fn(),
     getDomains: vi.fn(),
     getDomainByNamehash: mockGetDomainByNamehash,
@@ -65,16 +65,16 @@ vi.mock('../src/services/indexer', () => ({
     getMigrationStatus: vi.fn(),
     getHierarchy: vi.fn(),
     healthCheck: vi.fn().mockResolvedValue({ primary: true, latency: {} }),
-  })),
+  }; }),
 }));
 
 vi.mock('../src/services/cache', () => ({
-  CacheService: vi.fn().mockImplementation(() => ({
+  CacheService: vi.fn().mockImplementation(function () { return {
     get: vi.fn().mockResolvedValue(null),
     set: vi.fn(),
     delete: vi.fn(),
     deleteByPrefix: vi.fn(),
-  })),
+  }; }),
   CacheKeys: {
     domain: (name: string) => `domain:${name}`,
     migrationStatus: (name: string) => `migration:${name}`,
@@ -224,8 +224,9 @@ describe('MetadataService.resolveTokenId', () => {
   });
 
   describe('v2 ETHRegistry (sepolia)', () => {
-    // The configured last-known live registry (config/networks.ts sepolia.v2.ethRegistry)
-    const V2_ETH_REGISTRY = NETWORKS.sepolia.v2.ethRegistry.toLowerCase();
+    // The configured last-known live registry (config/networks.ts sepolia.v2.ethRegistry,
+    // derived from ensjs)
+    const V2_ETH_REGISTRY = ENS_V2_CONTRACTS.sepolia.ethRegistry;
 
     it('recognizes the v2 ETHRegistry address and resolves a namehash-form tokenId', async () => {
       // Some consumers pass namehash-form ids; zigens domain(id:) resolves those.
@@ -314,7 +315,7 @@ describe('MetadataService.resolveTokenId', () => {
       const versionedTokenId = '0x5a95ee1dc2a184b02af4e3b4deae1b95aacbf29f651487d77e4a9b3c00000001';
       mockGetDomainByTokenId.mockResolvedValue({ domain: { name: 'fox.eth' }, usedFallback: false });
 
-      await metadataService.resolveTokenId('sepolia', '0x' + V2_ETH_REGISTRY.slice(2).toUpperCase(), versionedTokenId);
+      await metadataService.resolveTokenId('sepolia', getAddress(V2_ETH_REGISTRY), versionedTokenId);
 
       expect(mockGetDomainByTokenId).toHaveBeenCalledWith(versionedTokenId, V2_ETH_REGISTRY, 'eth');
     });

@@ -8,17 +8,7 @@ import {
   type Abi,
   type PublicClient,
 } from 'viem';
-import {
-  BlockchainService,
-  CONTRACTS,
-  ENS_REGISTRY_ABI,
-  ENS_V2_CONTRACTS,
-  NAME_WRAPPER_ABI,
-  REGISTRY_V2_ABI,
-  RESOLVER_ABI,
-  UNIVERSAL_RESOLVER_V2_ABI,
-  UNIVERSAL_HELPER_ABI,
-} from '../src/services/blockchain';
+import { BlockchainService, CONTRACTS, ENS_V2_CONTRACTS } from '../src/services/blockchain';
 import { ResolverService } from '../src/services/resolver';
 import { IndexerService } from '../src/services/indexer';
 import { FallbackService, DEFAULT_FALLBACK_CONFIG } from '../src/services/fallback';
@@ -111,15 +101,28 @@ const ZERO = '0x0000000000000000000000000000000000000000';
 const RESOLVER = '0x2222222222222222222222222222222222222222';
 const SUBREGISTRY = '0x3333333333333333333333333333333333333333';
 const { rootRegistry: ROOT, ethRegistry: ETH, universalResolver: UR, universalHelper: HELPER } = ENS_V2_CONTRACTS.sepolia;
-const ENS_ABI: Abi = [
-  ...ENS_REGISTRY_ABI,
-  ...NAME_WRAPPER_ABI,
-  ...REGISTRY_V2_ABI,
-  ...UNIVERSAL_RESOLVER_V2_ABI,
-  ...UNIVERSAL_HELPER_ABI,
-  ...RESOLVER_ABI,
-  ...parseAbi(['function nameExpires(uint256 id) view returns (uint256)']),
-];
+// The contracts' own ABI (the ensjs-abi snippets the service reads through),
+// not the service's former private copies.
+const ENS_ABI: Abi = parseAbi([
+  'function owner(bytes32 node) view returns (address)',
+  'function resolver(bytes32 node) view returns (address)',
+  'function nameExpires(uint256 id) view returns (uint256)',
+  'function getData(uint256 id) view returns (address owner, uint32 fuses, uint64 expiry)',
+  'function ROOT_REGISTRY() view returns (address)',
+  'function getSubregistry(string label) view returns (address)',
+  'function getResolver(string label) view returns (address)',
+  'function getStatus(uint256 anyId) view returns (uint8)',
+  'struct State { uint8 status; uint64 expiry; address latestOwner; uint256 tokenId; uint256 resource; }',
+  'function getState(uint256 anyId) view returns (State)',
+  'function findResolver(bytes name) view returns (address, bytes32, uint256)',
+  'function findExactOwner(bytes name) view returns (address)',
+  'function supportsInterface(bytes4 id) view returns (bool)',
+  'function text(bytes32 node, string key) view returns (string)',
+  'function addr(bytes32 node) view returns (address)',
+  'function contenthash(bytes32 node) view returns (bytes)',
+]);
+
+const RESOLVER_ABI = parseAbi(['function text(bytes32 node, string key) view returns (string)']);
 
 // Key of one contract function in ensNode's overrides.
 const at = (address: string, fn: string) => `${address.toLowerCase()}.${fn}`;
@@ -152,6 +155,7 @@ const ensNode = (overrides: Record<string, Handler> = {}): Handler => (init) => 
     getState: { status: 2, expiry: 0n, latestOwner: OWNER, tokenId: 0n, resource: 0n },
     findResolver: [RESOLVER, NODE, 0n],
     findExactOwner: OWNER,
+    supportsInterface: false,
     text: '',
     addr: OWNER,
     contenthash: '0x',
@@ -376,29 +380,29 @@ describe('RPC endpoints that failed earlier in the request', () => {
     expect(net.count(FALLBACK_1)).toBe(2);
   });
 
-  it('does not mark an endpoint when a name\'s resolver runs past the RPC timeout', async () => {
-    // Every endpoint is healthy: only this resolver's text() burns gas past the
-    // 5s timeout, on every node.
-    const node = ensNode({ [at(RESOLVER, 'text')]: hang });
+  it('does not mark an endpoint when a name\'s chosen registry runs past the RPC timeout', async () => {
+    // Every endpoint is healthy: only the UR's walk through this name's own
+    // registries burns gas past the 5s timeout, on every node.
+    const node = ensNode({ [at(UR, 'findResolver')]: hang });
     const net = stubFetch({ [PRIMARY]: node, [FALLBACK_1]: node, [FALLBACK_2]: node });
     const svc = new BlockchainService(env);
 
     const out = await settle(inRequest(DEADLINE_MS, async () => {
-      const text = await svc.getText('mainnet', RESOLVER, NODE, 'avatar').catch((e: unknown) => e);
+      const walk = await svc.getResolverV2('mainnet', 'sub.name.eth').catch((e: unknown) => e);
       const fetches = net.calls.length;
       // Another name's read later in the same request, e.g. in a batch.
       const owner = await svc.getOwner('mainnet', NODE);
-      return { text, owner, urls: net.calls.slice(fetches).map((c) => c.url) };
+      return { walk, owner, urls: net.calls.slice(fetches).map((c) => c.url) };
     }), 60_000);
 
     expect(out.error).toBeUndefined();
-    expect(out.value!.text).toBeInstanceOf(UpstreamError);
+    expect(out.value!.walk).toBeInstanceOf(UpstreamError);
     expect(out.value!.owner).toBe(OWNER);
     expect(out.value!.urls).toEqual([PRIMARY]);
   });
 
-  // A v1 wrapped name (AVAILABLE on v2) with no resolver, behind a UR proxy
-  // that doesn't serve v2 yet (as on mainnet before its upgrade).
+  // A v1 wrapped name (AVAILABLE on v2). ROOT_REGISTRY() reverts so the
+  // configured .eth registry is the one read.
   const wrappedName = {
     [at(ENS_V2_CONTRACTS.mainnet.universalResolver, 'ROOT_REGISTRY')]: rpcRevert,
     [at(ENS_V2_CONTRACTS.mainnet.ethRegistry, 'getState')]: answer('getState', { status: 0, expiry: 0n, latestOwner: ZERO, tokenId: 0n, resource: 0n }),
@@ -613,10 +617,8 @@ describe('which RPC reads mark an endpoint', () => {
 
   // Reads through a resolver or subregistries the name chooses.
   it.each([
-    ['an addr record', at(RESOLVER, 'addr'), (svc: BlockchainService) => svc.getAddr('sepolia', RESOLVER, NODE)],
-    ['a contenthash', at(RESOLVER, 'contenthash'), (svc: BlockchainService) => svc.getContenthash('sepolia', RESOLVER, NODE)],
+    ['the composite-resolver probe', at(RESOLVER, 'supportsInterface'), (svc: BlockchainService) => svc.getResolverV2('sepolia', 'sub.name.eth')],
     ['the UR resolver walk', at(UR, 'findResolver'), (svc: BlockchainService) => svc.getResolverV2('sepolia', 'sub.name.eth')],
-    ['the registry walk', at(SUBREGISTRY, 'getSubregistry'), (svc: BlockchainService) => svc.getResolverHierarchical('sepolia', 'sub.name.eth')],
     ['the helper owner walk', at(HELPER, 'findExactOwner'), (svc: BlockchainService) => svc.getV2NameRecord('sepolia', 'sub.name.eth')],
   ])('never marks it when %s times out', async (_, slow, read) => {
     let slowCalls = 0;

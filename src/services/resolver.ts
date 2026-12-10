@@ -1,5 +1,4 @@
-import { getContract } from 'viem';
-import { BlockchainService, CONTRACTS, NAME_WRAPPER_ABI } from './blockchain';
+import { BlockchainService, CONTRACTS } from './blockchain';
 import { namehash, labelhash, isEmptyAddress } from '../utils/ens';
 import { MIGRATION_STATUS, NetworkName, MigrationStatus } from '../types';
 import { NotFoundError, UpstreamError } from './errors';
@@ -66,10 +65,11 @@ export class ResolverService {
         }
       }
 
-      // Get basic registry data using enhanced methods (ENS v1 path)
+      // Get basic registry data: the v1 registry's owner, and the resolver via
+      // the UniversalResolver (wildcard-aware; composite resolvers unwrapped).
       const [owner, resolver] = await Promise.all([
         this.blockchain.getOwner(network, node),
-        this.blockchain.getResolver(network, node)
+        this.blockchain.getResolverV2(network, name),
       ]);
 
       let registrant: string | undefined;
@@ -79,22 +79,16 @@ export class ResolverService {
 
       // Check if name is wrapped using enhanced method
       if (owner && !isEmptyAddress(owner)) {
-        isWrapped = await this.blockchain.isWrapped(network, node);
+        isWrapped = owner.toLowerCase() === CONTRACTS[network].nameWrapper.toLowerCase();
 
         if (isWrapped) {
           try {
-            const { result: [wrappedOwner, wrappedFuses, wrappedExpiry] } = await this.blockchain.executeWithFallback(
-              network,
-              (client) => getContract({
-                address: CONTRACTS[network].nameWrapper as `0x${string}`,
-                abi: NAME_WRAPPER_ABI,
-                client,
-              }).read.getData([BigInt(node)]),
-              { markEndpointFailures: true },
-            );
-            registrant = wrappedOwner as string;
-            fuses = Number(wrappedFuses);
-            expiry = wrappedExpiry as bigint;
+            const wrapper = await this.blockchain.getWrapperData(network, name);
+            if (wrapper) {
+              registrant = wrapper.owner;
+              fuses = wrapper.fuses;
+              expiry = wrapper.expiry;
+            }
           } catch (error) {
             console.warn('Failed to get wrapper data:', error);
           }

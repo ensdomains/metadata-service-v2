@@ -18,6 +18,7 @@ import type {
 import { MIGRATION_STATUS, type NetworkName, type MigrationStatus, isMigrationStatus } from "../types";
 import { classifyMigrationStatus, classifyV2IndexerRecord, isOnV2 } from "../utils/migration";
 import { NotFoundError, UpstreamError, InvalidNameError, InvalidTokenIdError } from "./errors";
+import { DEFAULT_PUBLIC_BASE_URL } from "../config/public-base-url";
 import {
   validateEnsName,
   isResolvableEnsName,
@@ -1337,9 +1338,9 @@ export class MetadataService {
     };
   }
 
-  // Fallback base URL when request origin is not available
+  // Fallback base URL when the caller passes none
   private getDefaultBaseUrl(): string {
-    return "https://metadata.ens.domains";
+    return DEFAULT_PUBLIC_BASE_URL;
   }
 
   // Convert a timestamp string (Unix seconds or ISO) to epoch milliseconds

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { BlockchainService } from '../src/services/blockchain';
+import { BlockchainService, CONTRACTS, ENS_V2_CONTRACTS } from '../src/services/blockchain';
 
 // Mock environment
 const mockEnv = {
@@ -36,9 +36,12 @@ describe('BlockchainService', () => {
     expect(mainnetConfig.contracts.nameWrapper).toBeDefined();
   });
 
-  it('should get contract instances', () => {
-    expect(() => blockchainService.getContract('mainnet', 'registry')).not.toThrow();
-    expect(() => blockchainService.getContract('sepolia', 'nameWrapper')).not.toThrow();
+  it('exposes the ENS contract addresses ensjs provides', () => {
+    expect(CONTRACTS.mainnet.registry).toMatch(/^0x[0-9a-fA-F]{40}$/);
+    expect(CONTRACTS.mainnet.registrar).toMatch(/^0x[0-9a-fA-F]{40}$/);
+    expect(CONTRACTS.mainnet.nameWrapper).toMatch(/^0x[0-9a-fA-F]{40}$/);
+    expect(ENS_V2_CONTRACTS.sepolia.universalHelper).toMatch(/^0x[0-9a-fA-F]{40}$/);
+    expect(ENS_V2_CONTRACTS.sepolia.rootRegistry).toMatch(/^0x[0-9a-fA-F]{40}$/);
   });
 
   it('should have fallback clients configured from environment', () => {

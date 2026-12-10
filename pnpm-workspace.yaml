@@ -33,3 +33,4 @@ allowBuilds:
 
 minimumReleaseAgeExclude:
   - '@ensdomains/ens-avatar@2.0.0-alpha.4'
+  - '@ensdomains/ensjs@5.4.2'

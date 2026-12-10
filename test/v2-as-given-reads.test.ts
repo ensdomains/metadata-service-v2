@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
-import { createPublicClient, custom, decodeFunctionData, encodeFunctionResult } from 'viem';
+import { createPublicClient, custom, decodeFunctionData, encodeFunctionResult, parseAbi } from 'viem';
 import { sepolia } from 'viem/chains';
-import { BlockchainService, REGISTRY_V2_ABI } from '../src/services/blockchain';
+import { BlockchainService } from '../src/services/blockchain';
 import { MetadataService, DomainExpiredError } from '../src/services/metadata';
 import { UpstreamError } from '../src/services/errors';
 import { labelhash } from '../src/utils/ens';
@@ -10,6 +10,13 @@ import { labelhash } from '../src/utils/ens';
 // raw label, not the canonical one. OpenSea.eth and opensea.eth are different
 // slots. The fake registry below answers per raw labelhash, as the contract
 // does, and records every id it is asked about.
+
+// The ETHRegistry reads this service makes (as in v2-case-canonicalization.test.ts).
+const REGISTRY_V2_ABI = parseAbi([
+  'function getStatus(uint256 anyId) view returns (uint8)',
+  'struct State { uint8 status; uint64 expiry; address latestOwner; uint256 tokenId; uint256 resource; }',
+  'function getState(uint256 anyId) view returns (State)',
+]);
 
 const ETH_REGISTRY = '0x1111111111111111111111111111111111111111' as const;
 const ROOT_REGISTRY = '0x2222222222222222222222222222222222222222' as const;

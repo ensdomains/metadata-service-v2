@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { decodeFunctionData, encodeFunctionResult, parseAbi, toFunctionSelector, type AbiFunction } from 'viem';
-import { BlockchainService, CONTRACTS, ENS_REGISTRY_ABI, ENS_V2_CONTRACTS, NAME_WRAPPER_ABI } from '../src/services/blockchain';
+import { BlockchainService, CONTRACTS, ENS_V2_CONTRACTS } from '../src/services/blockchain';
+import { nameWrapperGetDataSnippet } from '@ensdomains/ensjs-abi/v1/nameWrapper';
 import { ResolverService } from '../src/services/resolver';
 import { namehash } from '../src/utils/ens';
 
@@ -11,6 +12,8 @@ import { namehash } from '../src/utils/ens';
 
 // The contract's own ABI (as in @ensdomains/ensjs), not the service's.
 const WRAPPER = parseAbi(['function getData(uint256 id) view returns (address owner, uint32 fuses, uint64 expiry)']);
+const REGISTRY = parseAbi(['function owner(bytes32 node) view returns (address)', 'function resolver(bytes32 node) view returns (address)']);
+const UR = parseAbi(['function ROOT_REGISTRY() view returns (address)', 'function findResolver(bytes name) view returns (address, bytes32, uint256)']);
 const RPC = 'https://mainnet.test.rpc';
 const WRAPPED_OWNER = '0x4444444444444444444444444444444444444444';
 const ZERO = '0x0000000000000000000000000000000000000000';
@@ -28,7 +31,7 @@ afterEach(() => {
 
 describe('NameWrapper getData', () => {
   it("calls the contract's getData(uint256)", () => {
-    const getData = NAME_WRAPPER_ABI.find((f) => f.name === 'getData') as AbiFunction;
+    const getData = nameWrapperGetDataSnippet.find((f) => f.name === 'getData') as AbiFunction;
     expect(toFunctionSelector(getData)).toBe('0x0178fe3f');
   });
 
@@ -41,11 +44,15 @@ describe('NameWrapper getData', () => {
       const reply = (result: `0x${string}`) => Response.json({ jsonrpc: '2.0', id, result });
       // A v1 name: AVAILABLE (all-zero state) in the v2 .eth registry.
       if (to.toLowerCase() === ENS_V2_CONTRACTS.mainnet.ethRegistry) return reply(`0x${'00'.repeat(160)}`);
+      // The UR finds no resolver for it.
+      if (to.toLowerCase() === ENS_V2_CONTRACTS.mainnet.universalResolver.toLowerCase() && decodeFunctionData({ abi: UR, data }).functionName === 'findResolver') {
+        return reply(encodeFunctionResult({ abi: UR, functionName: 'findResolver', result: [ZERO, node, 0n] }));
+      }
       if (to.toLowerCase() === CONTRACTS.mainnet.registry.toLowerCase()) {
-        const { functionName } = decodeFunctionData({ abi: ENS_REGISTRY_ABI, data });
+        const { functionName } = decodeFunctionData({ abi: REGISTRY, data });
         answered.push(functionName);
         const result = functionName === 'owner' ? CONTRACTS.mainnet.nameWrapper : ZERO;
-        return reply(encodeFunctionResult({ abi: ENS_REGISTRY_ABI, functionName, result } as never));
+        return reply(encodeFunctionResult({ abi: REGISTRY, functionName, result } as never));
       }
       if (to.toLowerCase() === CONTRACTS.mainnet.nameWrapper.toLowerCase() && data.startsWith('0x0178fe3f')) {
         const { args } = decodeFunctionData({ abi: WRAPPER, data });

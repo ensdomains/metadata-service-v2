@@ -20,7 +20,7 @@ const ZERO = '0x0000000000000000000000000000000000000000';
 type Internals = {
   indexerV2: { getDomain: (name: string) => Promise<unknown> };
   indexerV1: { getDomain: (name: string) => Promise<unknown> };
-  blockchain: { executeWithFallback: (...args: unknown[]) => Promise<unknown> };
+  blockchain: { executeWithFallback: (...args: unknown[]) => Promise<unknown>; getResolverV2: (...args: unknown[]) => Promise<string> };
   d1: unknown;
 };
 
@@ -60,6 +60,8 @@ function makeService(v2: 'miss' | 'down') {
       }
     },
   };
+  // The UR finds no resolver either.
+  vi.spyOn(s.blockchain, 'getResolverV2').mockResolvedValue(ZERO);
   vi.spyOn(s.blockchain, 'executeWithFallback').mockImplementation(async (_n: unknown, op: unknown) => ({
     result: await (op as (c: unknown) => Promise<unknown>)(fakeClient),
     usedFallback: false,

@@ -40,6 +40,7 @@ import type {
 } from "./types/api";
 import { type MigrationStatus, type NetworkName, isNetworkName, isMigrationStatus, NETWORKS, SUPPORTED_NETWORKS } from "./types";
 import { resolveIndexerConfig } from "./config/networks";
+import { parsePublicBaseUrl } from "./config/public-base-url";
 import { NotFoundError, UpstreamError, InvalidNameError, InvalidTokenIdError } from "./services/errors";
 import type { ImageGenerationOptions } from "./services/image";
 
@@ -86,6 +87,7 @@ export interface Env {
   D1_RETENTION_SECS?: string; // daily cron deletes D1 rows older than this (default 30 days)
   MAX_BATCH_NAMES?: string; // max names per POST /batch-metadata (default 100)
   IPFS_GATEWAY?: string; // https origin of the IPFS gateway for avatar media (default ipfs.filebase.io)
+  PUBLIC_BASE_URL?: string; // https origin of the metadata's image links (default metadata.ens.domains)
   LOG_LEVEL: string;
 }
 
@@ -519,8 +521,7 @@ async function handleMetadata(
 ) {
   const { metadataService, metadataCacheService } = getServices(c.env, network);
 
-  const url = new URL(c.req.url);
-  const baseUrl = `${url.protocol}//${url.host}`;
+  const baseUrl = parsePublicBaseUrl(c.env.PUBLIC_BASE_URL);
 
   // A token whose name is a case or ENSIP-15 variant of a registered name (the
   // NameWrapper token of OpenSea.eth) is its own node, never the registered
@@ -921,8 +922,7 @@ app.post("/batch-metadata", async (c) => {
       return c.json({ error: "Invalid registryType. Must be 'registry' or 'namewrapper'", timestamp: new Date().toISOString() }, 400);
     }
     const { metadataService, metadataCacheService } = getServices(c.env, network);
-    const url = new URL(c.req.url);
-    const baseUrl = `${url.protocol}//${url.host}`;
+    const baseUrl = parsePublicBaseUrl(c.env.PUBLIC_BASE_URL);
 
     // Invalid names are answered without resolving them. Each distinct name is
     // resolved once, in its canonical form (the metadata cache key's), and every

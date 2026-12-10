@@ -1,4 +1,3 @@
-import { namehash } from "@ensdomains/ensjs/utils";
 import { ens_normalize as normalize } from "@adraffy/ens-normalize";
 import { hexToBytes, keccak256, numberToHex, pad, toHex } from "viem";
 import { packetToBytes, labelhash, namehash as namehashAsGiven } from "viem/ens";
@@ -10,8 +9,26 @@ declare namespace Intl {
   }
 }
 
-// Re-export library utilities (namehash → ensjs, labelhash → viem, normalize → adraffy)
-export { namehash, normalize, labelhash };
+// Re-export library utilities (labelhash → viem, normalize → adraffy)
+export { normalize, labelhash };
+
+/**
+ * namehash of the ENSIP-15-normalized name. viem's namehash hashes labels as
+ * given; this one normalizes each label first (and throws on a label the
+ * normalizer rejects), which is what makes isResolvableEnsName a 400 for such
+ * names. Encoded labelhashes (`[<64 hex>]`) are passed through untouched:
+ * they are the one label form the normalizer rejects but the chain accepts.
+ */
+export function namehash(name: string): `0x${string}` {
+  if (!name) return namehashAsGiven(name);
+  return namehashAsGiven(name.split(".").map(normalizeLabel).join("."));
+}
+
+const ENCODED_LABEL = /^\[[0-9a-fA-F]{64}\]$/;
+
+function normalizeLabel(label: string): string {
+  return ENCODED_LABEL.test(label) || !label ? label : normalize(label);
+}
 
 // Version enum
 export enum Version {
