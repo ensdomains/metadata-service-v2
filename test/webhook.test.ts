@@ -64,6 +64,7 @@ function makeFakes() {
   };
   const generations = {
     get: vi.fn(async () => 0),
+    lastPurgedAt: vi.fn(async () => 0),
     bump: vi.fn(async () => {}),
   };
   return { cache, svgCacheKv, metadataCacheKv, storageManager, generations };

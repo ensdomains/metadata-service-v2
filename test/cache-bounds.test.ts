@@ -325,12 +325,12 @@ describe('metadata-cache SWR revalidation verdicts', () => {
 });
 
 describe('metadata-cache writes and the name generation', () => {
-  function setup() {
+  function setup(lastPurge = 0) {
     const kv = makeKv();
-    let generation = 0;
-    const svc = new MetadataCacheService(kv, { get: async () => generation, bump: async () => { generation += 1; } });
+    let purgedAt = lastPurge;
+    const svc = new MetadataCacheService(kv, { get: async () => 0, lastPurgedAt: async () => purgedAt, bump: async () => {} });
     // What the webhook does: bump, then delete the entry.
-    const purge = () => { generation += 1; kv.store.delete(CACHE_KEY); };
+    const purge = () => { purgedAt = Date.now(); kv.store.delete(CACHE_KEY); };
     return { kv, svc, purge };
   }
 
@@ -362,8 +362,33 @@ describe('metadata-cache writes and the name generation', () => {
     expect(kv.store.has(CACHE_KEY)).toBe(false);
   });
 
-  it('caches metadata when the generation is unchanged', async () => {
+  it('removes metadata whose write a purge overlapped', async () => {
+    const { kv, svc, purge } = setup();
+    vi.spyOn(kv, 'put').mockImplementation(async (key: string, value: unknown) => {
+      purge();
+      kv.store.set(key, String(value));
+    });
+    const ctx = makeSwrCtx();
+
+    await svc.get('sepolia', 'registry', 'burnedname.eth', ctx, async () => deadNameMetadata);
+    await ctx.drain();
+
+    expect(kv.put).toHaveBeenCalledTimes(1);
+    expect(kv.store.has(CACHE_KEY)).toBe(false);
+  });
+
+  it('caches metadata when the name was not purged', async () => {
     const { kv, svc } = setup();
+    const ctx = makeSwrCtx();
+
+    await svc.get('sepolia', 'registry', 'burnedname.eth', ctx, async () => deadNameMetadata);
+    await ctx.drain();
+
+    expect(kv.store.has(CACHE_KEY)).toBe(true);
+  });
+
+  it('caches metadata fetched after an earlier purge', async () => {
+    const { kv, svc } = setup(Date.now() - 60_000);
     const ctx = makeSwrCtx();
 
     await svc.get('sepolia', 'registry', 'burnedname.eth', ctx, async () => deadNameMetadata);

@@ -59,6 +59,7 @@ export const createMockD1 = (): D1Database => {
 // Name generations that never change, so every draw caches
 export const createMockGenerations = (): NameGenerations => ({
   get: vi.fn().mockResolvedValue(0),
+  lastPurgedAt: vi.fn().mockResolvedValue(0),
   bump: vi.fn().mockResolvedValue(undefined),
 });
 

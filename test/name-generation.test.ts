@@ -36,6 +36,14 @@ describe.skipIf(!DatabaseSync)('D1NameGenerations', () => {
     expect(await store.get('other.eth')).toBe(0);
   });
 
+  it('records when the name was last bumped', async () => {
+    const store = generations();
+    expect(await store.lastPurgedAt('fox.eth')).toBe(0);
+    const before = Date.now();
+    await store.bump('fox.eth');
+    expect(await store.lastPurgedAt('Fox.eth')).toBeGreaterThanOrEqual(before);
+  });
+
   it('shares one generation across spellings of a name', async () => {
     const store = generations();
     await store.bump('FOX.eth');

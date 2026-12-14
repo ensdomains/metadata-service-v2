@@ -51,6 +51,7 @@ describe('ImageCacheService', () => {
     generation = 0;
     generations = {
       get: vi.fn(async () => generation),
+      lastPurgedAt: vi.fn(async () => 0),
       bump: vi.fn(async () => { generation += 1; }),
     };
     imageCacheService = new ImageCacheService(svgCacheKv, storage, imageService, avatarService, 'sepolia', generations);
@@ -470,6 +471,18 @@ describe('ImageCacheService', () => {
 
       expect(result.svg).toBe('<svg>R2 SVG</svg>');
       expect(svgCacheKv.put).not.toHaveBeenCalled();
+    });
+
+    it('removes the KV card when the generation changes during the write', async () => {
+      vi.mocked(svgCacheKv.put).mockImplementation(async () => {
+        await generations.bump('nick.eth');
+      });
+
+      await imageCacheService.getImage('nick.eth', defaultOptions, executionCtx);
+      await Promise.all(waitUntilPromises);
+
+      const written = vi.mocked(svgCacheKv.put).mock.calls[0][0];
+      expect(svgCacheKv.delete).toHaveBeenCalledExactlyOnceWith(written);
     });
 
     it('does not read the generation on a fresh KV hit', async () => {

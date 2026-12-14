@@ -101,7 +101,7 @@ Replay window: the timestamp must be within **±120 s** of server time by defaul
 For the canonicalized `name`, across **both** networks:
 
 - first bumps the name's cache generation in D1 (`name_generation`): metadata or
-  an image fetched under an earlier generation is not cached. If the bump fails,
+  an image fetched before the bump is not cached. If the bump fails,
   the purges below still run and the webhook answers `500`, so the sender retries
 - invalidates internal indexer caches (`domain`, `migrationStatus`, `hierarchy`)
 - invalidates batch caches

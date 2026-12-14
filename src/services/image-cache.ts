@@ -146,7 +146,7 @@ export class ImageCacheService {
         console.log(`[image-cache] L2 HIT ${name} (${Date.now() - start}ms) → backfilling L1`);
         // Backfill L1 in background
         executionCtx.waitUntil(
-          writeIfCurrent(this.generations, name, generation, () => this.writeKv(cacheKey, r2Svg, '', params.migrationStatus, ttlConfig)).catch((err) =>
+          writeIfCurrent(this.generations, name, generation, () => this.writeKv(cacheKey, r2Svg, '', params.migrationStatus, ttlConfig), () => this.svgCacheKv.delete(cacheKey)).catch((err) =>
             console.error(`[image-cache] KV backfill failed for ${cacheKey}:`, err),
           ),
         );
@@ -163,7 +163,7 @@ export class ImageCacheService {
     // Only cache a card that isn't degraded (see ImageCacheResult.avatarFailed)
     if (!avatarFailed) {
       executionCtx.waitUntil(
-        writeIfCurrent(this.generations, name, generation, (current) => this.writeBackAll(cacheKey, current, svg, avatarHash, params.migrationStatus, ttlConfig)).catch(
+        writeIfCurrent(this.generations, name, generation, (current) => this.writeBackAll(cacheKey, current, svg, avatarHash, params.migrationStatus, ttlConfig), () => this.svgCacheKv.delete(cacheKey)).catch(
           (err) => console.error(`[image-cache] write-back failed for ${cacheKey}:`, err),
         ),
       );
@@ -322,7 +322,7 @@ export class ImageCacheService {
       console.warn(`[image-cache] revalidate skipped for ${name}: degraded card`);
       return;
     }
-    await writeIfCurrent(this.generations, name, generation, (current) => this.writeBackAll(cacheKey, current, svg, avatarHash, params.migrationStatus, ttlConfig));
+    await writeIfCurrent(this.generations, name, generation, (current) => this.writeBackAll(cacheKey, current, svg, avatarHash, params.migrationStatus, ttlConfig), () => this.svgCacheKv.delete(cacheKey));
   }
 
   // Write SVG to KV

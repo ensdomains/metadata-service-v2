@@ -3,6 +3,8 @@ import { canonicalizeName } from '../utils/ens';
 
 export interface NameGenerations {
   get(name: string): Promise<number>;
+  // When the name was last bumped (epoch ms), 0 if never.
+  lastPurgedAt(name: string): Promise<number>;
   bump(name: string): Promise<void>;
 }
 
@@ -15,6 +17,14 @@ export class D1NameGenerations implements NameGenerations {
       .bind(canonicalizeName(name))
       .first<{ generation: number }>();
     return row?.generation ?? 0;
+  }
+
+  async lastPurgedAt(name: string): Promise<number> {
+    const row = await this.db
+      .prepare('SELECT last_updated FROM name_generation WHERE name = ?1')
+      .bind(canonicalizeName(name))
+      .first<{ last_updated: number }>();
+    return row?.last_updated ?? 0;
   }
 
   async bump(name: string): Promise<void> {
@@ -38,12 +48,13 @@ export async function readGeneration(generations: NameGenerations, name: string)
   }
 }
 
-// Runs `write` only if the name was not purged since `generation` was read.
+// Runs `write` only if the name was not purged since `generation` was read, and `undo` if a purge raced the write.
 export async function writeIfCurrent(
   generations: NameGenerations,
   name: string,
   generation: number | null,
   write: (generation: number) => Promise<void>,
+  undo: () => Promise<void>,
 ): Promise<void> {
   if (generation === null) return;
   if ((await generations.get(name)) !== generation) {
@@ -51,4 +62,31 @@ export async function writeIfCurrent(
     return;
   }
   await write(generation);
+  if ((await generations.get(name).catch(() => null)) !== generation) {
+    console.log(`[name-generation] ${name} was purged during the write, removing it`);
+    await undo();
+  }
+}
+
+// Two Workers' clocks can disagree; a purge this close before the fetch still counts.
+const CLOCK_MARGIN_MS = 5_000;
+
+// Runs `write` only if the name was not purged since `startedAt`, and `undo` if a purge raced the write.
+export async function writeIfNotPurgedSince(
+  generations: NameGenerations,
+  name: string,
+  startedAt: number,
+  write: () => Promise<void>,
+  undo: () => Promise<void>,
+): Promise<void> {
+  const purgedSince = async () => (await generations.lastPurgedAt(name)) > startedAt - CLOCK_MARGIN_MS;
+  if (await purgedSince()) {
+    console.log(`[name-generation] ${name} was purged meanwhile, not caching`);
+    return;
+  }
+  await write();
+  if (await purgedSince().catch(() => true)) {
+    console.log(`[name-generation] ${name} was purged during the write, removing it`);
+    await undo();
+  }
 }
