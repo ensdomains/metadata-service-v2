@@ -7,6 +7,7 @@ import { MetadataCacheService } from '../src/services/metadata-cache';
 import { MetadataService } from '../src/services/metadata';
 import { parsePublicBaseUrl, DEFAULT_PUBLIC_BASE_URL } from '../src/config/public-base-url';
 import type { MetadataResponse } from '../src/types/api';
+import { createMockGenerations } from './mocks/hono-env';
 
 function makeKv(seed: Record<string, string> = {}) {
   const store = new Map<string, string>(Object.entries(seed));
@@ -56,7 +57,7 @@ describe('metadata cache version', () => {
     const current = metadataWithStatus('nick.eth', 'Migrated', DEFAULT_PUBLIC_BASE_URL);
     const ctx = makeCtx();
 
-    const res = await new MetadataCacheService(kv).get('mainnet', 'registry', 'nick.eth', ctx, async () => current);
+    const res = await new MetadataCacheService(kv, createMockGenerations()).get('mainnet', 'registry', 'nick.eth', ctx, async () => current);
     await ctx.drain();
 
     expect(res.cacheStatus).toBe('miss');
@@ -76,7 +77,7 @@ describe('metadata cache version', () => {
     const current = metadataWithStatus('nick.eth', 'Migrated', DEFAULT_PUBLIC_BASE_URL);
     const ctx = makeCtx();
 
-    const res = await new MetadataCacheService(kv).get('mainnet', 'registry', 'nick.eth', ctx, async () => current);
+    const res = await new MetadataCacheService(kv, createMockGenerations()).get('mainnet', 'registry', 'nick.eth', ctx, async () => current);
     await ctx.drain();
 
     expect(res.cacheStatus).toBe('miss');

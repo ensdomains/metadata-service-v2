@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import { createMockKV, createMockR2 } from './mocks/hono-env';
 import { namehash } from '../src/utils/ens';
 import { D1Service } from '../src/services/d1';
@@ -41,7 +42,7 @@ const warmState = vi.hoisted(() => ({
   mode: 'real' as 'real' | 'record',
   classify: [] as Array<{ network: string; name: string; strict: boolean }>,
   persist: [] as Array<{ network: string; name: string; status: string }>,
-  warm: [] as Array<{ network: string; name: string }>,
+  warm: [] as Array<{ network: string; name: string; fresh: boolean }>,
 }));
 
 // Mock rasterize (WASM imports break under vite-node) — mirrors test/index.test.ts.
@@ -55,15 +56,15 @@ vi.mock('../src/services/rasterize', () => ({
 
 // Image-warming recorder. Warming runs AFTER the classify + persist steps under
 // test, so an inert fake keeps the tests hermetic while recording the target
-// network. Real signature: (svgCacheKv, storageManager, imageService, avatarService, network, bucket).
+// network. Real signature: (svgCacheKv, storageManager, imageService, avatarService, network, generations, bucket).
 vi.mock('../src/services/image-cache', () => ({
   ImageCacheService: class {
     private net: string;
     constructor(_kv: unknown, _sm: unknown, _img: unknown, _av: unknown, network: string) {
       this.net = network;
     }
-    async getImage(name: string) {
-      warmState.warm.push({ network: this.net, name });
+    async getImage(name: string, _options: unknown, _ctx: unknown, opts?: { fresh?: boolean }) {
+      warmState.warm.push({ network: this.net, name, fresh: opts?.fresh === true });
       return { svg: '<svg/>', cacheStatus: 'MISS', ttlConfig: { softTtl: 60, hardTtl: 3600 } };
     }
   },
@@ -220,6 +221,7 @@ describe.skipIf(!hasSqlite)('webhook warming vs transient indexer outage', () =>
       // D1 during an outage, clobbering a correct 'native' last-resort row.
       const db = openSqlite();
       db.exec(MIGRATION_STATUS_SCHEMA);
+      db.exec(readFileSync(new URL('../migrations/003_name_generation.sql', import.meta.url), 'utf8'));
       // Previously-correct row: fox.eth is native-v2 on sepolia.
       const seededAt = Date.now() - 10 * 60 * 1000; // within sync's 1h staleThreshold
       db.prepare(
@@ -283,6 +285,17 @@ describe('webhook protocol→network fan-out (targetNetworks)', () => {
       { network: 'sepolia', name: 'test123.eth', status: MIGRATION_STATUS.UNMIGRATED },
     ]);
     expect(warmState.warm.map((w) => w.network)).toEqual(['sepolia']);
+  });
+
+  it('warms with a fresh draw, not a cached card', async () => {
+    warmState.mode = 'record';
+    const app = await loadApp();
+
+    const { res, drain } = await postWebhook(app, webhookEvent({ protocol: 'v1', name: 'test123.eth' }), makeEnv());
+    expect(res.status).toBe(200);
+    await drain();
+
+    expect(warmState.warm).toEqual([{ network: 'sepolia', name: 'test123.eth', fresh: true }]);
   });
 });
 

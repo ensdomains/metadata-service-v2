@@ -28,6 +28,7 @@ import type { StorageManager } from '../utils/storage';
 import { readRequestBodyCapped } from '../utils/request-body';
 import { SUPPORTED_NETWORKS } from '../config/networks';
 import { buildCacheKey as buildMetadataCacheKey } from './metadata-cache';
+import type { NameGenerations } from './name-generation';
 
 // Webhook payload: a flat ENS name-change event. (Wire shape originated with
 // zigens' WebhookManager.buildPayload; kept stable for any sender.)
@@ -80,6 +81,7 @@ export class WebhookService {
   private svgCacheKv?: KVNamespace;
   private metadataCacheKv?: KVNamespace;
   private storageManager?: StorageManager;
+  private generations?: NameGenerations;
 
   constructor(
     private cache: CacheService,
@@ -87,10 +89,12 @@ export class WebhookService {
     svgCacheKv?: KVNamespace,
     storageManager?: StorageManager,
     metadataCacheKv?: KVNamespace,
+    generations?: NameGenerations,
   ) {
     this.svgCacheKv = svgCacheKv;
     this.storageManager = storageManager;
     this.metadataCacheKv = metadataCacheKv;
+    this.generations = generations;
   }
 
   // Handle incoming webhook. Reads the request body exactly ONCE and uses that
@@ -258,6 +262,9 @@ export class WebhookService {
     console.log(`[webhook] processing ${event.event_type} for ${domainName}`);
 
     try {
+      // Before the purges, so a cache write from an earlier generation is dropped.
+      const bumped = await this.bumpGeneration(domainName);
+
       // Internal ensnode-response caches, for both networks (the payload carries
       // ENS protocol v1/v2, not the chain, so we invalidate both to be safe).
       // NOTE: of these, only `hierarchy` is currently written by a read path
@@ -286,10 +293,23 @@ export class WebhookService {
       // Image caches (KV SVG + R2 avatar/SVG).
       await this.invalidateImageCaches(domainName);
 
+      // Purged anyway; a 500 makes the sender retry the bump.
+      if (!bumped) throw new Error(`cache generation bump failed for ${domainName}`);
+
       console.log(`[webhook] cache invalidation completed for ${domainName}`);
     } catch (error) {
       console.error(`[webhook] failed to process for ${domainName}:`, error);
       throw error;
+    }
+  }
+
+  private async bumpGeneration(domainName: string): Promise<boolean> {
+    try {
+      await this.generations?.bump(domainName);
+      return true;
+    } catch (err) {
+      console.error(`[webhook] failed to bump the cache generation for ${domainName}:`, err);
+      return false;
     }
   }
 
@@ -337,7 +357,7 @@ export class WebhookService {
     if (this.storageManager) {
       try {
         await Promise.all([
-          // avatars are keyed `avatars/${name}:${network}` — prefix-delete both networks
+          // avatars are keyed `avatars/${name}:${network}:${generation}` — prefix-delete both networks
           this.storageManager.deleteByPrefix(`avatars/${domainName}:`),
           this.storageManager.deleteByPrefix(`svg/svg:${domainName}:`),
         ]);

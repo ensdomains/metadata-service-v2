@@ -7,6 +7,7 @@ import type { StorageManager } from '../utils/storage';
 import { toSafeImage } from './media-safety';
 import type { ImageGenerationService, ImageGenerationOptions } from './image';
 import type { AvatarService } from './avatar';
+import { readGeneration, writeIfCurrent, type NameGenerations } from './name-generation';
 
 // TTL configuration per migration status
 interface TtlConfig {
@@ -61,6 +62,11 @@ function buildCacheKey(name: string, network: NetworkName, params: ImageCachePar
   return `svg:${canonical}:${network}:${params.registryType}:${params.migrationStatus}:${params.width}:${params.height}${asGiven}:${CARD_CACHE_VERSION}`;
 }
 
+// The R2 card is per generation, so a name's purge retires it before it is deleted.
+function r2CardKey(cacheKey: string, generation: number): string {
+  return `${cacheKey}:${generation}`;
+}
+
 export class ImageCacheService {
   constructor(
     private svgCacheKv: KVNamespace,
@@ -68,6 +74,7 @@ export class ImageCacheService {
     private imageService: ImageGenerationService,
     private avatarService: AvatarService,
     private network: NetworkName,
+    private generations: NameGenerations,
     private bucket?: R2Bucket,
   ) {}
 
@@ -84,11 +91,12 @@ export class ImageCacheService {
     }
   }
 
-  // Main entry point: tiered cache lookup with stale-while-revalidate
+  // Main entry point: tiered cache lookup with stale-while-revalidate. `fresh` skips the KV and R2 cards.
   async getImage(
     name: string,
     options: ImageGenerationOptions,
     executionCtx: ExecutionContext,
+    { fresh = false }: { fresh?: boolean } = {},
   ): Promise<ImageCacheResult> {
     const params: ImageCacheParams = {
       // The card of a name that isn't normalized shows the route's token id.
@@ -105,7 +113,7 @@ export class ImageCacheService {
 
     // --- L1: KV lookup ---
     try {
-      const kvRaw = await this.svgCacheKv.get(cacheKey);
+      const kvRaw = fresh ? null : await this.svgCacheKv.get(cacheKey);
       if (kvRaw) {
         const entry: SvgCacheEntry = JSON.parse(kvRaw);
         const ageSeconds = (Date.now() - entry.createdAt) / 1000;
@@ -128,14 +136,17 @@ export class ImageCacheService {
       console.error(`[image-cache] KV read error for ${cacheKey}:`, err);
     }
 
+    // Read before the R2 card or the draw; null means neither is cached.
+    const generation = await readGeneration(this.generations, name);
+
     // --- L2: R2 lookup ---
     try {
-      const r2Svg = await this.storage.getSvgByKey(cacheKey);
+      const r2Svg = fresh || generation === null ? null : await this.storage.getSvgByKey(r2CardKey(cacheKey, generation));
       if (r2Svg) {
         console.log(`[image-cache] L2 HIT ${name} (${Date.now() - start}ms) → backfilling L1`);
         // Backfill L1 in background
         executionCtx.waitUntil(
-          this.writeKv(cacheKey, r2Svg, '', params.migrationStatus, ttlConfig).catch((err) =>
+          writeIfCurrent(this.generations, name, generation, () => this.writeKv(cacheKey, r2Svg, '', params.migrationStatus, ttlConfig)).catch((err) =>
             console.error(`[image-cache] KV backfill failed for ${cacheKey}:`, err),
           ),
         );
@@ -146,13 +157,13 @@ export class ImageCacheService {
     }
 
     // --- L3: Origin (generate from scratch) ---
-    const { svg, avatarHash, avatarFailed } = await this.generateFromOrigin(name, options, executionCtx);
+    const { svg, avatarHash, avatarFailed } = await this.generateFromOrigin(name, options, generation, executionCtx);
     console.log(`[image-cache] L3 MISS ${name} (${Date.now() - start}ms)${avatarFailed ? ' [degraded card — skipping cache]' : ' → writing back to L1+L2'}`);
 
     // Only cache a card that isn't degraded (see ImageCacheResult.avatarFailed)
     if (!avatarFailed) {
       executionCtx.waitUntil(
-        this.writeBackAll(cacheKey, svg, avatarHash, params.migrationStatus, ttlConfig).catch(
+        writeIfCurrent(this.generations, name, generation, (current) => this.writeBackAll(cacheKey, current, svg, avatarHash, params.migrationStatus, ttlConfig)).catch(
           (err) => console.error(`[image-cache] write-back failed for ${cacheKey}:`, err),
         ),
       );
@@ -180,7 +191,7 @@ export class ImageCacheService {
     // R2: delete avatar + SVG prefix
     try {
       await Promise.all([
-        // avatars are keyed `avatars/${name}:${network}` — prefix-delete both networks
+        // avatars are keyed `avatars/${name}:${network}:${generation}` — prefix-delete both networks
         this.storage.deleteByPrefix(`avatars/${canonicalizeName(name)}:`),
         this.storage.deleteByPrefix(`svg/svg:${canonicalizeName(name)}:`),
       ]);
@@ -200,6 +211,7 @@ export class ImageCacheService {
   private async generateFromOrigin(
     name: string,
     options: ImageGenerationOptions,
+    generation: number | null,
     ctx: ExecutionContext,
   ): Promise<{ svg: string; avatarHash: string; avatarFailed: boolean }> {
     let avatarBase64: string | undefined = options.avatarBase64;
@@ -209,7 +221,8 @@ export class ImageCacheService {
 
     // Network-qualified avatar cache key: the same name resolves to different
     // avatars per network, so mainnet/sepolia must not share an R2 avatar entry.
-    const avatarKey = `${canonicalizeName(name)}:${this.network}`;
+    // The generation retires every copy stored before the name's last purge.
+    const avatarKey = generation === null ? null : `${canonicalizeName(name)}:${this.network}:${generation}`;
     // As in v1, a name that isn't normalized gets no avatar: don't look it up.
     const wantsAvatar = isNormalized(name);
 
@@ -226,7 +239,7 @@ export class ImageCacheService {
         : Promise.resolve({ record: options.themeRecord ?? null, failed: false });
 
     // Try R2 avatar cache first
-    if (wantsAvatar && !avatarBase64) {
+    if (wantsAvatar && avatarKey && !avatarBase64) {
       try {
         const r2Avatar = await this.storage.getAvatar(avatarKey);
         // Re-classify the cached bytes instead of trusting the stored type:
@@ -258,10 +271,12 @@ export class ImageCacheService {
           avatarHash = await sha256Hex(ab);
 
           // Cache avatar in R2 for next time (network-qualified key)
-          try {
-            await this.storage.setAvatar(avatarKey, ab, avatar.mimeType);
-          } catch (err) {
-            console.warn(`[image-cache] R2 avatar write failed for ${name}:`, err);
+          if (avatarKey) {
+            try {
+              await this.storage.setAvatar(avatarKey, ab, avatar.mimeType);
+            } catch (err) {
+              console.warn(`[image-cache] R2 avatar write failed for ${name}:`, err);
+            }
           }
         }
         // avatar is null → name genuinely has no avatar (avatarFailed stays false)
@@ -301,12 +316,13 @@ export class ImageCacheService {
     ttlConfig: TtlConfig,
     ctx: ExecutionContext,
   ): Promise<void> {
-    const { svg, avatarHash, avatarFailed } = await this.generateFromOrigin(name, options, ctx);
+    const generation = await readGeneration(this.generations, name);
+    const { svg, avatarHash, avatarFailed } = await this.generateFromOrigin(name, options, generation, ctx);
     if (avatarFailed) {
       console.warn(`[image-cache] revalidate skipped for ${name}: degraded card`);
       return;
     }
-    await this.writeBackAll(cacheKey, svg, avatarHash, params.migrationStatus, ttlConfig);
+    await writeIfCurrent(this.generations, name, generation, (current) => this.writeBackAll(cacheKey, current, svg, avatarHash, params.migrationStatus, ttlConfig));
   }
 
   // Write SVG to KV
@@ -332,6 +348,7 @@ export class ImageCacheService {
   // Write back to all cache tiers
   private async writeBackAll(
     cacheKey: string,
+    generation: number,
     svg: string,
     avatarHash: string,
     migrationStatus: string,
@@ -339,7 +356,7 @@ export class ImageCacheService {
   ): Promise<void> {
     await Promise.all([
       this.writeKv(cacheKey, svg, avatarHash, migrationStatus, ttlConfig),
-      this.storage.setSvgByKey(cacheKey, svg, ttlConfig.r2MaxAge),
+      this.storage.setSvgByKey(r2CardKey(cacheKey, generation), svg, ttlConfig.r2MaxAge),
     ]);
   }
 }

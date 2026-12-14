@@ -100,6 +100,9 @@ Replay window: the timestamp must be within **±120 s** of server time by defaul
 
 For the canonicalized `name`, across **both** networks:
 
+- first bumps the name's cache generation in D1 (`name_generation`): metadata or
+  an image fetched under an earlier generation is not cached. If the bump fails,
+  the purges below still run and the webhook answers `500`, so the sender retries
 - invalidates internal indexer caches (`domain`, `migrationStatus`, `hierarchy`)
 - invalidates batch caches
 - invalidates the endpoint metadata cache (`meta:`)
@@ -108,7 +111,8 @@ For the canonicalized `name`, across **both** networks:
 - purges the CF edge cache for every URL shape that could hold the name
   (both networks × `{registry, namewrapper}` × `{image, rasterize}`)
 - re-classifies the name on each target network (chosen by `protocol`, see above),
-  records the result in D1 and proactively re-warms the default image there
+  records the result in D1 and proactively re-warms the default image there with
+  a fresh draw (it never reuses a cached card)
 
 ## Example — Node (built-ins only)
 

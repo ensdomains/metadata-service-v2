@@ -12,7 +12,7 @@ import { ImageGenerationService } from '../src/services/image';
 import { ImageCacheService } from '../src/services/image-cache';
 import { StorageManager } from '../src/utils/storage';
 import type { AvatarService } from '../src/services/avatar';
-import { createMockKV, createMockR2 } from './mocks/hono-env';
+import { createMockGenerations, createMockKV, createMockR2 } from './mocks/hono-env';
 
 // Security regression suite for the NFT card SVG (WEB-1549): the avatar's MIME
 // type used to be interpolated raw into `data:{type};base64,...`, so a crafted
@@ -73,7 +73,7 @@ describe('ImageCacheService re-classifies avatars cached in R2 before the fix', 
         : null,
     );
     const avatarService = { getAvatarImage: vi.fn().mockResolvedValue(null), getTextRecord: vi.fn().mockResolvedValue(null) } as unknown as AvatarService;
-    const cache = new ImageCacheService(createMockKV(), new StorageManager(r2), new ImageGenerationService(), avatarService, 'mainnet');
+    const cache = new ImageCacheService(createMockKV(), new StorageManager(r2), new ImageGenerationService(), avatarService, 'mainnet', createMockGenerations());
     const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() } as unknown as ExecutionContext;
     return { cache, ctx, avatarService };
   }
@@ -96,7 +96,7 @@ describe('ImageCacheService re-classifies avatars cached in R2 before the fix', 
 describe('card cache version', () => {
   it('keys cards by version so cards rendered before this fix are never served, and keeps the per-name prefix', async () => {
     const kv = createMockKV();
-    const cache = new ImageCacheService(kv, new StorageManager(createMockR2()), new ImageGenerationService(), { getAvatarImage: vi.fn().mockResolvedValue(null), getTextRecord: vi.fn().mockResolvedValue(null) } as unknown as AvatarService, 'mainnet');
+    const cache = new ImageCacheService(kv, new StorageManager(createMockR2()), new ImageGenerationService(), { getAvatarImage: vi.fn().mockResolvedValue(null), getTextRecord: vi.fn().mockResolvedValue(null) } as unknown as AvatarService, 'mainnet', createMockGenerations());
     const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() } as unknown as ExecutionContext;
     await cache.getImage('Nick.eth', { name: 'Nick.eth' }, ctx);
     const key = (kv.get as Mock).mock.calls[0][0] as string;

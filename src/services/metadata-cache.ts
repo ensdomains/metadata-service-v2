@@ -6,6 +6,7 @@ import { canonicalizeName } from '../utils/ens';
 import { SUPPORTED_NETWORKS } from '../config/networks';
 import { NotFoundError } from './errors';
 import { DomainExpiredError } from './metadata';
+import { readGeneration, writeIfCurrent, type NameGenerations } from './name-generation';
 
 interface MetadataCacheEntry {
   metadata: MetadataResponse;
@@ -63,7 +64,7 @@ function extractMigrationStatus(metadata: MetadataResponse): string {
 }
 
 export class MetadataCacheService {
-  constructor(private kv: KVNamespace) {}
+  constructor(private kv: KVNamespace, private generations: NameGenerations) {}
 
   async get(
     network: string,
@@ -91,7 +92,7 @@ export class MetadataCacheService {
         // Stale — return immediately, revalidate in background
         console.log(`[metadata-cache] STALE ${identifier} (${Date.now() - start}ms, age ${Math.round(ageSeconds)}s > softTtl ${entry.softTtl}s) → revalidating`);
         executionCtx.waitUntil(
-          this.revalidate(cacheKey, fetchMetadata).catch((err) =>
+          this.revalidate(cacheKey, identifier, fetchMetadata).catch((err) =>
             console.error(`[metadata-cache] background revalidate failed for ${identifier}:`, err),
           ),
         );
@@ -102,6 +103,8 @@ export class MetadataCacheService {
     }
 
     // --- Cache miss: fetch from origin ---
+    // Read before the fetch, awaited only by the write: the response never waits on D1.
+    const generation = readGeneration(this.generations, identifier);
     const metadata = await fetchMetadata();
     const migrationStatus = extractMigrationStatus(metadata);
     const ttlConfig = getTtlConfig(migrationStatus);
@@ -110,7 +113,7 @@ export class MetadataCacheService {
 
     // Write back in background
     executionCtx.waitUntil(
-      this.writeKv(cacheKey, metadata, migrationStatus, ttlConfig).catch((err) =>
+      generation.then((read) => writeIfCurrent(this.generations, identifier, read, () => this.writeKv(cacheKey, metadata, migrationStatus, ttlConfig))).catch((err) =>
         console.error(`[metadata-cache] KV write failed for ${cacheKey}:`, err),
       ),
     );
@@ -138,13 +141,15 @@ export class MetadataCacheService {
 
   private async revalidate(
     cacheKey: string,
+    identifier: string,
     fetchMetadata: () => Promise<MetadataResponse>,
   ): Promise<void> {
     try {
+      const generation = await readGeneration(this.generations, identifier);
       const metadata = await fetchMetadata();
       const migrationStatus = extractMigrationStatus(metadata);
       const ttlConfig = getTtlConfig(migrationStatus);
-      await this.writeKv(cacheKey, metadata, migrationStatus, ttlConfig);
+      await writeIfCurrent(this.generations, identifier, generation, () => this.writeKv(cacheKey, metadata, migrationStatus, ttlConfig));
     } catch (err) {
       // A definitive origin verdict must evict the stale entry, or a burned/
       // expired name keeps serving from KV until hardTtl (up to 30 days).

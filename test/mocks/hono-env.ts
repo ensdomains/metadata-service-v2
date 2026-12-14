@@ -1,5 +1,6 @@
 // Mock Cloudflare environment for Hono testing
 import { vi } from "vitest";
+import type { NameGenerations } from "../../src/services/name-generation";
 
 // Mock KV namespace
 export const createMockKV = (): KVNamespace => ({
@@ -54,6 +55,12 @@ export const createMockD1 = (): D1Database => {
     withSession: vi.fn().mockReturnThis(),
   } as D1Database;
 };
+
+// Name generations that never change, so every draw caches
+export const createMockGenerations = (): NameGenerations => ({
+  get: vi.fn().mockResolvedValue(0),
+  bump: vi.fn().mockResolvedValue(undefined),
+});
 
 // Mock R2 bucket
 export const createMockR2 = (): R2Bucket => ({

@@ -13,7 +13,7 @@ import { ImageCacheService } from '../src/services/image-cache';
 import type { Rasterizer } from '../src/services/rasterize';
 import type { AvatarService } from '../src/services/avatar';
 import { StorageManager } from '../src/utils/storage';
-import { createMockKV, createMockR2 } from './mocks/hono-env';
+import { createMockGenerations, createMockKV, createMockR2 } from './mocks/hono-env';
 
 const state = { rasterizer: null as unknown as Rasterizer, fail: false, calls: 0, ctx: undefined as unknown };
 const getRasterizer = async (_bucket: R2Bucket, ctx?: Pick<ExecutionContext, 'waitUntil'>) => {
@@ -82,7 +82,7 @@ describe('ENS v2 card label', () => {
 
   it("starts the rasterizer under the request's waitUntil", async () => {
     const avatarService = { getAvatarImage: vi.fn().mockResolvedValue(null), getTextRecord: vi.fn().mockResolvedValue(null) } as unknown as AvatarService;
-    const cache = new ImageCacheService(createMockKV(), new StorageManager(createMockR2()), new ImageGenerationService(avatarService, getRasterizer), avatarService, 'mainnet', bucket);
+    const cache = new ImageCacheService(createMockKV(), new StorageManager(createMockR2()), new ImageGenerationService(avatarService, getRasterizer), avatarService, 'mainnet', createMockGenerations(), bucket);
     const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() } as unknown as ExecutionContext;
     await cache.getImage('مرحبا.eth', { name: 'مرحبا.eth', migrationStatus: 'migrated' }, ctx);
     expect(state.ctx).toBe(ctx);

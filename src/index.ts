@@ -23,6 +23,7 @@ import { ImageGenerationService } from "./services/image";
 import { AvatarService } from "./services/avatar";
 import { parseIpfsGateway } from "./services/ipfs-gateway";
 import { ImageCacheService, type ImageCacheResult } from "./services/image-cache";
+import { D1NameGenerations } from "./services/name-generation";
 import { MetadataCacheService } from "./services/metadata-cache";
 import { StorageManager } from "./utils/storage";
 import { readRequestBodyCapped } from "./utils/request-body";
@@ -265,7 +266,7 @@ function getImageServices(env: Env, network: NetworkName): ImageServices {
   );
   const imageService = new ImageGenerationService(avatarService, (bucket, ctx) => getRasterizer(bucket, ctx));
   const storageManager = new StorageManager(env.ASSET_BUCKET);
-  const imageCacheService = new ImageCacheService(env.SVG_CACHE, storageManager, imageService, avatarService, network, env.ASSET_BUCKET);
+  const imageCacheService = new ImageCacheService(env.SVG_CACHE, storageManager, imageService, avatarService, network, new D1NameGenerations(env.DB), env.ASSET_BUCKET);
   const services = { avatarService, imageService, imageCacheService };
   _imageServices.set(network, services);
   return services;
@@ -315,9 +316,10 @@ function getServices(env: Env, network: NetworkName): FullServices {
     env.SVG_CACHE,
     storageManager,
     env.METADATA_CACHE,
+    env.DB ? new D1NameGenerations(env.DB) : undefined,
   );
 
-  const metadataCacheService = new MetadataCacheService(env.METADATA_CACHE);
+  const metadataCacheService = new MetadataCacheService(env.METADATA_CACHE, new D1NameGenerations(env.DB));
 
   const services = { metadataService, webhookService, cacheService, metadataCacheService };
   _fullServices.set(network, services);
@@ -1274,7 +1276,7 @@ const handleWebhook = async (c: AppContext) => {
               // to PERSIST — outages must throw here, not classify.
               const migrationStatus: MigrationStatus = await metadataService.resolveStatusForImage(net, name, { strict: true });
               await metadataService.recordMigrationStatus(name, migrationStatus);
-              const card = await imageCacheService.getImage(name, { name, migrationStatus }, c.executionCtx);
+              const card = await imageCacheService.getImage(name, { name, migrationStatus }, c.executionCtx, { fresh: true });
               console.log(
                 card.avatarFailed
                   ? `[webhook] did not warm image cache for ${name} on ${net}: avatar lookup failed`

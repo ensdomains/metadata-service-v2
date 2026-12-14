@@ -3,6 +3,7 @@ import { ImageCacheService } from '../src/services/image-cache';
 import { StorageManager } from '../src/utils/storage';
 import { ImageGenerationService } from '../src/services/image';
 import { AvatarService } from '../src/services/avatar';
+import type { NameGenerations } from '../src/services/name-generation';
 import { sepolia } from 'viem/chains';
 import { createMockKV, createMockR2 } from './mocks/hono-env';
 
@@ -36,6 +37,8 @@ describe('ImageCacheService', () => {
   let imageService: ImageGenerationService;
   let avatarService: AvatarService;
   let imageCacheService: ImageCacheService;
+  let generation: number;
+  let generations: NameGenerations;
   let executionCtx: ExecutionContext;
   let waitUntilPromises: Promise<unknown>[];
 
@@ -45,7 +48,12 @@ describe('ImageCacheService', () => {
     storage = new StorageManager(r2Bucket);
     avatarService = new AvatarService('https://mainnet.test.rpc', sepolia);
     imageService = new ImageGenerationService(avatarService);
-    imageCacheService = new ImageCacheService(svgCacheKv, storage, imageService, avatarService, 'sepolia');
+    generation = 0;
+    generations = {
+      get: vi.fn(async () => generation),
+      bump: vi.fn(async () => { generation += 1; }),
+    };
+    imageCacheService = new ImageCacheService(svgCacheKv, storage, imageService, avatarService, 'sepolia', generations);
 
     waitUntilPromises = [];
     executionCtx = {
@@ -410,6 +418,133 @@ describe('ImageCacheService', () => {
 
       expect(result.svg).toBeDefined();
       expect(result.cacheStatus).toBe('miss');
+    });
+  });
+
+  describe('Name generation', () => {
+    const staleEntry = JSON.stringify({
+      svg: '<svg>Stale</svg>',
+      createdAt: Date.now() - 400_000,
+      softTtl: 300,
+      avatarHash: '',
+      migrationStatus: 'unmigrated',
+    });
+    const bumpDuringAvatarLookup = () =>
+      vi.mocked(avatarService.getAvatarImage).mockImplementation(async (name) => {
+        await generations.bump(name);
+        return null;
+      });
+
+    it('does not cache a draw when the generation changes during it', async () => {
+      bumpDuringAvatarLookup();
+
+      const result = await imageCacheService.getImage('nick.eth', defaultOptions, executionCtx);
+      await Promise.all(waitUntilPromises);
+
+      expect(result.cacheStatus).toBe('miss');
+      expect(svgCacheKv.put).not.toHaveBeenCalled();
+      expect(r2Bucket.put).not.toHaveBeenCalled();
+    });
+
+    it('does not cache a background redraw when the generation changes during it', async () => {
+      (svgCacheKv.get as Mock).mockResolvedValue(staleEntry);
+      bumpDuringAvatarLookup();
+
+      const result = await imageCacheService.getImage('nick.eth', defaultOptions, executionCtx);
+      await Promise.all(waitUntilPromises);
+
+      expect(result.cacheStatus).toBe('stale');
+      expect(avatarService.getAvatarImage).toHaveBeenCalled();
+      expect(svgCacheKv.put).not.toHaveBeenCalled();
+      expect(r2Bucket.put).not.toHaveBeenCalled();
+    });
+
+    it('does not copy an R2 card into KV when the generation changes after reading it', async () => {
+      vi.mocked(r2Bucket.get).mockImplementation(async () => {
+        await generations.bump('nick.eth');
+        return { text: vi.fn().mockResolvedValue('<svg>R2 SVG</svg>') } as Partial<R2ObjectBody> as R2ObjectBody;
+      });
+
+      const result = await imageCacheService.getImage('nick.eth', defaultOptions, executionCtx);
+      await Promise.all(waitUntilPromises);
+
+      expect(result.svg).toBe('<svg>R2 SVG</svg>');
+      expect(svgCacheKv.put).not.toHaveBeenCalled();
+    });
+
+    it('does not read the generation on a fresh KV hit', async () => {
+      (svgCacheKv.get as Mock).mockResolvedValue(JSON.stringify({ ...JSON.parse(staleEntry), createdAt: Date.now() }));
+
+      const result = await imageCacheService.getImage('nick.eth', defaultOptions, executionCtx);
+
+      expect(result.cacheStatus).toBe('hit');
+      expect(generations.get).not.toHaveBeenCalled();
+    });
+
+    it('still caches when the generation is unchanged', async () => {
+      const result = await imageCacheService.getImage('nick.eth', defaultOptions, executionCtx);
+      await Promise.all(waitUntilPromises);
+
+      expect(result.cacheStatus).toBe('miss');
+      expect(svgCacheKv.put).toHaveBeenCalledTimes(1);
+      expect(r2Bucket.put).toHaveBeenCalledWith(expect.stringMatching(/^svg\//), expect.anything(), expect.anything());
+    });
+
+    it('keeps the stored avatar copy under the generation its draw started with', async () => {
+      const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      vi.mocked(avatarService.getAvatarImage).mockResolvedValue({ buffer: Buffer.from(png), mimeType: 'image/png' });
+
+      await imageCacheService.getImage('nick.eth', defaultOptions, executionCtx);
+      await generations.bump('nick.eth');
+      await imageCacheService.getImage('nick.eth', defaultOptions, executionCtx);
+
+      const avatarReads = vi.mocked(r2Bucket.get).mock.calls.map(([key]) => key).filter((key) => key.startsWith('avatars/'));
+      const avatarWrites = vi.mocked(r2Bucket.put).mock.calls.map(([key]) => key).filter((key) => key.startsWith('avatars/'));
+      expect(avatarReads).toEqual(['avatars/nick.eth:sepolia:0', 'avatars/nick.eth:sepolia:1']);
+      expect(avatarWrites).toEqual(['avatars/nick.eth:sepolia:0', 'avatars/nick.eth:sepolia:1']);
+    });
+
+    it('keeps the R2 card under the generation its draw started with', async () => {
+      await imageCacheService.getImage('nick.eth', defaultOptions, executionCtx);
+      await Promise.all(waitUntilPromises);
+      await generations.bump('nick.eth');
+      await imageCacheService.getImage('nick.eth', defaultOptions, executionCtx);
+      await Promise.all(waitUntilPromises);
+
+      const cardKeys = (calls: unknown[][]) => calls.map(([key]) => String(key)).filter((key) => key.startsWith('svg/'));
+      expect(cardKeys(vi.mocked(r2Bucket.get).mock.calls)).toEqual([
+        expect.stringMatching(/^svg\/svg:nick\.eth:.*:0\.svg$/),
+        expect.stringMatching(/^svg\/svg:nick\.eth:.*:1\.svg$/),
+      ]);
+      expect(cardKeys(vi.mocked(r2Bucket.put).mock.calls)).toEqual([
+        expect.stringMatching(/:0\.svg$/),
+        expect.stringMatching(/:1\.svg$/),
+      ]);
+    });
+
+    it('draws fresh when asked, without reading the KV or R2 card', async () => {
+      (svgCacheKv.get as Mock).mockResolvedValue(staleEntry);
+
+      const result = await imageCacheService.getImage('nick.eth', defaultOptions, executionCtx, { fresh: true });
+      await Promise.all(waitUntilPromises);
+
+      expect(result.cacheStatus).toBe('miss');
+      expect(svgCacheKv.get).not.toHaveBeenCalled();
+      expect(vi.mocked(r2Bucket.get).mock.calls.map(([key]) => key)).not.toContainEqual(expect.stringMatching(/^svg\//));
+      expect(svgCacheKv.put).toHaveBeenCalledTimes(1);
+    });
+
+    it('serves but does not cache a draw whose generation cannot be read', async () => {
+      vi.mocked(generations.get).mockRejectedValue(new Error('D1 unavailable'));
+
+      const result = await imageCacheService.getImage('nick.eth', defaultOptions, executionCtx);
+      await Promise.all(waitUntilPromises);
+
+      expect(result.cacheStatus).toBe('miss');
+      expect(result.svg).toBeDefined();
+      expect(svgCacheKv.put).not.toHaveBeenCalled();
+      expect(r2Bucket.put).not.toHaveBeenCalled();
+      expect(vi.mocked(r2Bucket.get).mock.calls.map(([key]) => key)).not.toContainEqual(expect.stringMatching(/^avatars\//));
     });
   });
 

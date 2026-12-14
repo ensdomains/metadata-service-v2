@@ -6,7 +6,7 @@ import { ImageCacheService } from '../src/services/image-cache';
 import { MetadataService, type D1RecordData } from '../src/services/metadata';
 import { StorageManager } from '../src/utils/storage';
 import type { AvatarService } from '../src/services/avatar';
-import { createMockKV, createMockR2 } from './mocks/hono-env';
+import { createMockGenerations, createMockKV, createMockR2 } from './mocks/hono-env';
 
 // A name that isn't normalized can pass for another name (uppercase, look-alike
 // or invisible characters), so v1 (metadata.ens.domains) never shows it: its
@@ -51,7 +51,7 @@ describe("the card of a name that isn't normalized", () => {
   it('never looks the avatar up, and is cached per route', async () => {
     const kv = createMockKV();
     const avatarService = { getAvatarImage: vi.fn(), getAvatarBase64: vi.fn(), getTextRecord: vi.fn() };
-    const cache = new ImageCacheService(kv, new StorageManager(createMockR2()), new ImageGenerationService(avatarService as unknown as AvatarService), avatarService as unknown as AvatarService, 'mainnet');
+    const cache = new ImageCacheService(kv, new StorageManager(createMockR2()), new ImageGenerationService(avatarService as unknown as AvatarService), avatarService as unknown as AvatarService, 'mainnet', createMockGenerations());
     const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() } as unknown as ExecutionContext;
     await cache.getImage('ab_c.eth', { name: 'ab_c.eth', registryType: 'registry' }, ctx);
     await cache.getImage('ab_c.eth', { name: 'ab_c.eth', registryType: 'namewrapper' }, ctx);
@@ -67,7 +67,7 @@ describe("the card of a name that isn't normalized", () => {
     const store = new Map<string, string>();
     const kv = { ...createMockKV(), get: async (k: string) => store.get(k) ?? null, put: async (k: string, v: string) => void store.set(k, v) } as unknown as KVNamespace;
     const avatarService = { getAvatarImage: vi.fn().mockResolvedValue(null), getTextRecord: vi.fn() } as unknown as AvatarService;
-    const cache = new ImageCacheService(kv, new StorageManager(createMockR2()), new ImageGenerationService(avatarService), avatarService, 'mainnet');
+    const cache = new ImageCacheService(kv, new StorageManager(createMockR2()), new ImageGenerationService(avatarService), avatarService, 'mainnet', createMockGenerations());
     const writes: Promise<unknown>[] = [];
     const ctx = { waitUntil: (p: Promise<unknown>) => writes.push(p), passThroughOnException: vi.fn() } as unknown as ExecutionContext;
     expect((await cache.getImage('AB-C.eth', { name: 'AB-C.eth' }, ctx)).svg).toContain('url(#invalidName)');

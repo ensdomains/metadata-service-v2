@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createMockEnv } from './mocks/hono-env';
+import { createMockEnv, createMockGenerations } from './mocks/hono-env';
 
 // Regression pins for the cache-boundary fixes:
 //  - /rasterize edge caching goes through edgeCachePut (300s cap), not raw
@@ -235,7 +235,7 @@ describe('metadata-cache SWR revalidation verdicts', () => {
     // regression: a burned name kept serving stale KV metadata until the 30-day
     // hardTtl because the failed revalidate never evicted the entry
     const kv = makeKv();
-    const svc = new MetadataCacheService(kv);
+    const svc = new MetadataCacheService(kv, createMockGenerations());
     seedStaleEntry(kv);
 
     // Origin's clean miss: a definitive NotFoundError is thrown only when ALL
@@ -262,7 +262,7 @@ describe('metadata-cache SWR revalidation verdicts', () => {
 
   it('keeps the stale entry when the not-found is not definitive (primary index skipped)', async () => {
     const kv = makeKv();
-    const svc = new MetadataCacheService(kv);
+    const svc = new MetadataCacheService(kv, createMockGenerations());
     seedStaleEntry(kv);
     const fetchUnsure = async (): Promise<MetadataResponse> => {
       throw new NotFoundError('getDomain: not found in any source', { definitive: false });
@@ -278,7 +278,7 @@ describe('metadata-cache SWR revalidation verdicts', () => {
     // regression: an expired name's stale metadata was retained despite the
     // origin's definitive 410 verdict
     const kv = makeKv();
-    const svc = new MetadataCacheService(kv);
+    const svc = new MetadataCacheService(kv, createMockGenerations());
     seedStaleEntry(kv);
 
     const fetchExpired = async (): Promise<MetadataResponse> => {
@@ -301,7 +301,7 @@ describe('metadata-cache SWR revalidation verdicts', () => {
   it('keeps the stale entry when revalidation fails with an UpstreamError (SWR contract)', async () => {
     // control: transient upstream failure must NOT evict — that is the point of SWR
     const kv = makeKv();
-    const svc = new MetadataCacheService(kv);
+    const svc = new MetadataCacheService(kv, createMockGenerations());
     seedStaleEntry(kv);
 
     const fetchOutage = async (): Promise<MetadataResponse> => {
@@ -321,6 +321,55 @@ describe('metadata-cache SWR revalidation verdicts', () => {
     expect(res2.cacheStatus).toBe('stale');
     expect(res2.metadata.name).toBe('burnedname.eth');
     await ctx2.drain();
+  });
+});
+
+describe('metadata-cache writes and the name generation', () => {
+  function setup() {
+    const kv = makeKv();
+    let generation = 0;
+    const svc = new MetadataCacheService(kv, { get: async () => generation, bump: async () => { generation += 1; } });
+    // What the webhook does: bump, then delete the entry.
+    const purge = () => { generation += 1; kv.store.delete(CACHE_KEY); };
+    return { kv, svc, purge };
+  }
+
+  it('does not cache metadata whose fetch a purge overlapped', async () => {
+    const { kv, svc, purge } = setup();
+    const ctx = makeSwrCtx();
+
+    await svc.get('sepolia', 'registry', 'burnedname.eth', ctx, async () => {
+      purge();
+      return deadNameMetadata;
+    });
+    await ctx.drain();
+
+    expect(kv.store.has(CACHE_KEY)).toBe(false);
+  });
+
+  it('does not write a revalidated entry whose fetch a purge overlapped', async () => {
+    const { kv, svc, purge } = setup();
+    seedStaleEntry(kv);
+    const ctx = makeSwrCtx();
+
+    const res = await svc.get('sepolia', 'registry', 'burnedname.eth', ctx, async () => {
+      purge();
+      return deadNameMetadata;
+    });
+    await ctx.drain();
+
+    expect(res.cacheStatus).toBe('stale');
+    expect(kv.store.has(CACHE_KEY)).toBe(false);
+  });
+
+  it('caches metadata when the generation is unchanged', async () => {
+    const { kv, svc } = setup();
+    const ctx = makeSwrCtx();
+
+    await svc.get('sepolia', 'registry', 'burnedname.eth', ctx, async () => deadNameMetadata);
+    await ctx.drain();
+
+    expect(kv.store.has(CACHE_KEY)).toBe(true);
   });
 });
 

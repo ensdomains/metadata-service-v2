@@ -62,7 +62,11 @@ function makeFakes() {
     delete: vi.fn(async () => {}),
     deleteByPrefix: vi.fn(async () => {}),
   };
-  return { cache, svgCacheKv, metadataCacheKv, storageManager };
+  const generations = {
+    get: vi.fn(async () => 0),
+    bump: vi.fn(async () => {}),
+  };
+  return { cache, svgCacheKv, metadataCacheKv, storageManager, generations };
 }
 
 function makeService(config: any, fakes = makeFakes()) {
@@ -72,6 +76,7 @@ function makeService(config: any, fakes = makeFakes()) {
     fakes.svgCacheKv as any,
     fakes.storageManager as any,
     fakes.metadataCacheKv as any,
+    fakes.generations,
   );
   return { svc, fakes };
 }
@@ -155,6 +160,39 @@ describe('WebhookService (zigens contract)', () => {
       const { svc, fakes } = makeService({ requireAuth: false, allowUnauthenticated: true });
       await svc.handleWebhook(makeCtx(JSON.stringify(validEvent({ event_type: 'NameRenewed' }))));
       expect(fakes.cache.deleteByPrefix).toHaveBeenCalledWith('expiring:', 'indexer');
+    });
+
+    it("bumps the name's generation before purging its caches", async () => {
+      const { svc, fakes } = makeService({ requireAuth: false, allowUnauthenticated: true });
+      const res = await svc.handleWebhook(makeCtx(JSON.stringify(validEvent({ name: 'Vitalik.eth' }))));
+
+      expect(res.status).toBe(200);
+      expect(fakes.generations.bump).toHaveBeenCalledExactlyOnceWith('vitalik.eth');
+      const bumpedAt = fakes.generations.bump.mock.invocationCallOrder[0];
+      expect(Math.min(
+        ...fakes.svgCacheKv.list.mock.invocationCallOrder,
+        ...fakes.storageManager.deleteByPrefix.mock.invocationCallOrder,
+        ...fakes.metadataCacheKv.delete.mock.invocationCallOrder,
+      )).toBeGreaterThan(bumpedAt);
+    });
+
+    it('still purges, then answers 500 so the sender retries, when the generation cannot be bumped', async () => {
+      const fakes = makeFakes();
+      fakes.generations.bump.mockRejectedValue(new Error('D1 unavailable'));
+      const { svc } = makeService({ requireAuth: false, allowUnauthenticated: true }, fakes);
+
+      const res = await svc.handleWebhook(makeCtx(JSON.stringify(validEvent())));
+
+      expect(res.status).toBe(500);
+      expect(fakes.metadataCacheKv.delete).toHaveBeenCalledTimes(4);
+      expect(fakes.svgCacheKv.delete).toHaveBeenCalledWith('svg:vitalik.eth:migrated:518:518');
+      expect(fakes.storageManager.deleteByPrefix).toHaveBeenCalledWith('svg/svg:vitalik.eth:');
+    });
+
+    it('does not bump a generation for a name-less event', async () => {
+      const { svc, fakes } = makeService({ requireAuth: false, allowUnauthenticated: true });
+      await svc.handleWebhook(makeCtx(JSON.stringify(validEvent({ name: null }))));
+      expect(fakes.generations.bump).not.toHaveBeenCalled();
     });
   });
 
