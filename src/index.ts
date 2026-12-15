@@ -146,7 +146,12 @@ async function edgeCacheMatch(c: AppContext): Promise<Response | null> {
   return cached ? new Response(cached.body, cached) : null;
 }
 
-function edgeCachePut(c: AppContext, response: Response, maxAgeSecs: number = EDGE_CACHE_MAX_AGE_SECS): void {
+function edgeCachePut(
+  c: AppContext,
+  response: Response,
+  maxAgeSecs: number = EDGE_CACHE_MAX_AGE_SECS,
+  stillCurrent: Promise<boolean> = Promise.resolve(true),
+): void {
   const cfCache = getCfCache();
   if (cfCache && response.ok) {
     // Store a clone with a capped Cache-Control so the per-colo edge entry expires
@@ -155,7 +160,9 @@ function edgeCachePut(c: AppContext, response: Response, maxAgeSecs: number = ED
     const headers = new Headers(clone.headers);
     headers.set('Cache-Control', `public, max-age=${maxAgeSecs}`);
     const edgeCopy = new Response(clone.body, { status: clone.status, statusText: clone.statusText, headers });
-    c.executionCtx.waitUntil(cfCache.put(c.req.url, edgeCopy));
+    const url = c.req.url;
+    // Skipped when a purge raced the write-back; cancel is not awaited, as a tee branch's cancel waits on the client's.
+    c.executionCtx.waitUntil(stillCurrent.then((current) => (current ? cfCache.put(url, edgeCopy) : void edgeCopy.body?.cancel())));
   }
 }
 
@@ -526,7 +533,7 @@ async function handleMetadata(
 
   const baseUrl = parsePublicBaseUrl(c.env.PUBLIC_BASE_URL);
 
-  const { metadata, cacheStatus, ttlConfig } = await metadataCacheService.get(
+  const { metadata, cacheStatus, ttlConfig, stillCurrent } = await metadataCacheService.get(
     network,
     registryType,
     name,
@@ -545,7 +552,7 @@ async function handleMetadata(
   const res = c.json(metadata);
   // L0 edge: store with the per-status Cache-Control set above (gives metadata
   // the edge hop it previously lacked, without breaking SWR).
-  edgeCachePut(c, res);
+  edgeCachePut(c, res, EDGE_CACHE_MAX_AGE_SECS, stillCurrent);
   return res;
 }
 
@@ -606,7 +613,7 @@ async function handleImage(c: AppContext, network: NetworkName, name: string, re
 
   // Store in CF edge cache — next identical request returns instantly. A card
   // whose avatar lookup failed only briefly (see DEGRADED_CARD_MAX_AGE_SECS).
-  edgeCachePut(c, response, result.avatarFailed ? DEGRADED_CARD_MAX_AGE_SECS : EDGE_CACHE_MAX_AGE_SECS);
+  edgeCachePut(c, response, result.avatarFailed ? DEGRADED_CARD_MAX_AGE_SECS : EDGE_CACHE_MAX_AGE_SECS, result.stillCurrent);
 
   return response;
 }
@@ -1189,7 +1196,7 @@ app.get(
       // per-colo and unpurgeable by the webhook, so the full softTtl (hours)
       // must never reach it (see EDGE_CACHE_MAX_AGE_SECS). A card whose avatar
       // lookup failed only briefly (see DEGRADED_CARD_MAX_AGE_SECS).
-      edgeCachePut(c, pngResponse, result.avatarFailed ? DEGRADED_CARD_MAX_AGE_SECS : EDGE_CACHE_MAX_AGE_SECS);
+      edgeCachePut(c, pngResponse, result.avatarFailed ? DEGRADED_CARD_MAX_AGE_SECS : EDGE_CACHE_MAX_AGE_SECS, result.stillCurrent);
 
       return pngResponse;
     } catch (error) {

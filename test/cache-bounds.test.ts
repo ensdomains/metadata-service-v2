@@ -176,6 +176,64 @@ describe('L0 edge-cache TTL bound (EDGE_CACHE_MAX_AGE_SECS = 300)', () => {
   });
 });
 
+describe('L0 edge cache and a purge that raced the response', () => {
+  function cardOnce(stillCurrent: boolean) {
+    vi.mocked(ImageCacheService.prototype.getImage).mockImplementationOnce(async function (this: ImageCacheService) {
+      return {
+        svg: '<svg width="518" height="518"></svg>',
+        contentType: 'image/svg+xml',
+        cacheStatus: 'miss',
+        ttlConfig: this.getTtlConfig(MIGRATION_STATUS.MIGRATED),
+        avatarFailed: false,
+        stillCurrent: Promise.resolve(stillCurrent),
+      };
+    });
+  }
+
+  function metadataOnce(stillCurrent: boolean) {
+    vi.spyOn(MetadataCacheService.prototype, 'get').mockResolvedValueOnce({
+      metadata: { name: 'fox.eth' } as MetadataResponse,
+      cacheStatus: 'miss',
+      ttlConfig: { softTtl: 3600, hardTtl: 604800 },
+      stillCurrent: Promise.resolve(stillCurrent),
+    });
+  }
+
+  it('/image route: does not store a card whose write-back a purge raced', async () => {
+    cardOnce(false);
+    const res = await get('/sepolia/registry/fox.eth/image');
+
+    expect(res.status).toBe(200);
+    expect(edgeStore.has('http://localhost/sepolia/registry/fox.eth/image')).toBe(false);
+  });
+
+  it('/rasterize route: does not store a card whose write-back a purge raced', async () => {
+    cardOnce(false);
+    const res = await get('/sepolia/registry/fox.eth/rasterize');
+
+    expect(res.status).toBe(200);
+    expect(edgeStore.has('http://localhost/sepolia/registry/fox.eth/rasterize')).toBe(false);
+  });
+
+  it('metadata route: does not store metadata whose write-back a purge raced', async () => {
+    metadataOnce(false);
+    const res = await get('/sepolia/registry/fox.eth');
+
+    expect(res.status).toBe(200);
+    expect(edgeStore.has('http://localhost/sepolia/registry/fox.eth')).toBe(false);
+  });
+
+  it('stores a card and metadata whose write-back no purge raced', async () => {
+    cardOnce(true);
+    metadataOnce(true);
+    await get('/sepolia/registry/fox.eth/image');
+    await get('/sepolia/registry/fox.eth');
+
+    expect(edgeStore.has('http://localhost/sepolia/registry/fox.eth/image')).toBe(true);
+    expect(edgeStore.has('http://localhost/sepolia/registry/fox.eth')).toBe(true);
+  });
+});
+
 // ---- SWR revalidation verdicts (metadata-cache) --------------------------------
 
 // In-memory KV double (only what MetadataCacheService touches).
@@ -395,6 +453,40 @@ describe('metadata-cache writes and the name generation', () => {
     await ctx.drain();
 
     expect(kv.store.has(CACHE_KEY)).toBe(true);
+  });
+
+  it('reports metadata whose fetch a purge overlapped as not current', async () => {
+    const { svc, purge } = setup();
+    const ctx = makeSwrCtx();
+
+    const result = await svc.get('sepolia', 'registry', 'burnedname.eth', ctx, async () => {
+      purge();
+      return deadNameMetadata;
+    });
+
+    expect(await result.stillCurrent).toBe(false);
+  });
+
+  it('reports metadata whose write a purge overlapped as not current', async () => {
+    const { kv, svc, purge } = setup();
+    vi.spyOn(kv, 'put').mockImplementation(async (key: string, value: unknown) => {
+      purge();
+      kv.store.set(key, String(value));
+    });
+    const ctx = makeSwrCtx();
+
+    const result = await svc.get('sepolia', 'registry', 'burnedname.eth', ctx, async () => deadNameMetadata);
+
+    expect(await result.stillCurrent).toBe(false);
+  });
+
+  it('reports metadata no purge overlapped as current', async () => {
+    const { svc } = setup();
+    const ctx = makeSwrCtx();
+
+    const result = await svc.get('sepolia', 'registry', 'burnedname.eth', ctx, async () => deadNameMetadata);
+
+    expect(await result.stillCurrent).toBe(true);
   });
 });
 

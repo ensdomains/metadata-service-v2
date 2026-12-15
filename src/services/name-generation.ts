@@ -48,45 +48,49 @@ export async function readGeneration(generations: NameGenerations, name: string)
   }
 }
 
-// Runs `write` only if the name was not purged since `generation` was read, and `undo` if a purge raced the write.
+// Runs `write` only if the name was not purged since `generation` was read, and `undo` if a purge raced the write; false if one did.
 export async function writeIfCurrent(
   generations: NameGenerations,
   name: string,
   generation: number | null,
   write: (generation: number) => Promise<void>,
   undo: () => Promise<void>,
-): Promise<void> {
-  if (generation === null) return;
+): Promise<boolean> {
+  if (generation === null) return true;
   if ((await generations.get(name)) !== generation) {
     console.log(`[name-generation] ${name} was purged meanwhile, not caching`);
-    return;
+    return false;
   }
   await write(generation);
   if ((await generations.get(name).catch(() => null)) !== generation) {
     console.log(`[name-generation] ${name} was purged during the write, removing it`);
     await undo();
+    return false;
   }
+  return true;
 }
 
 // Two Workers' clocks can disagree; a purge this close before the fetch still counts.
 const CLOCK_MARGIN_MS = 5_000;
 
-// Runs `write` only if the name was not purged since `startedAt`, and `undo` if a purge raced the write.
+// Runs `write` only if the name was not purged since `startedAt`, and `undo` if a purge raced the write; false if one did.
 export async function writeIfNotPurgedSince(
   generations: NameGenerations,
   name: string,
   startedAt: number,
   write: () => Promise<void>,
   undo: () => Promise<void>,
-): Promise<void> {
+): Promise<boolean> {
   const purgedSince = async () => (await generations.lastPurgedAt(name)) > startedAt - CLOCK_MARGIN_MS;
   if (await purgedSince()) {
     console.log(`[name-generation] ${name} was purged meanwhile, not caching`);
-    return;
+    return false;
   }
   await write();
   if (await purgedSince().catch(() => true)) {
     console.log(`[name-generation] ${name} was purged during the write, removing it`);
     await undo();
+    return false;
   }
+  return true;
 }

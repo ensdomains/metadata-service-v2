@@ -485,6 +485,41 @@ describe('ImageCacheService', () => {
       expect(svgCacheKv.delete).toHaveBeenCalledExactlyOnceWith(written);
     });
 
+    it('reports a draw the generation changed during as not current', async () => {
+      bumpDuringAvatarLookup();
+
+      const result = await imageCacheService.getImage('nick.eth', defaultOptions, executionCtx);
+
+      expect(await result.stillCurrent).toBe(false);
+    });
+
+    it('reports a card the generation changed during the write of as not current', async () => {
+      vi.mocked(svgCacheKv.put).mockImplementation(async () => {
+        await generations.bump('nick.eth');
+      });
+
+      const result = await imageCacheService.getImage('nick.eth', defaultOptions, executionCtx);
+
+      expect(await result.stillCurrent).toBe(false);
+    });
+
+    it('reports an R2 card the generation changed after reading as not current', async () => {
+      vi.mocked(r2Bucket.get).mockImplementation(async () => {
+        await generations.bump('nick.eth');
+        return { text: vi.fn().mockResolvedValue('<svg>R2 SVG</svg>') } as Partial<R2ObjectBody> as R2ObjectBody;
+      });
+
+      const result = await imageCacheService.getImage('nick.eth', defaultOptions, executionCtx);
+
+      expect(await result.stillCurrent).toBe(false);
+    });
+
+    it('reports a draw with an unchanged generation as current', async () => {
+      const result = await imageCacheService.getImage('nick.eth', defaultOptions, executionCtx);
+
+      expect(await result.stillCurrent).toBe(true);
+    });
+
     it('does not read the generation on a fresh KV hit', async () => {
       (svgCacheKv.get as Mock).mockResolvedValue(JSON.stringify({ ...JSON.parse(staleEntry), createdAt: Date.now() }));
 

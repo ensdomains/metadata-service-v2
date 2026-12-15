@@ -26,6 +26,8 @@ export interface MetadataCacheResult {
   metadata: MetadataResponse;
   cacheStatus: MetadataCacheStatus;
   ttlConfig: TtlConfig;
+  // False when a purge raced this entry's write, or it failed; routes then skip the edge cache.
+  stillCurrent: Promise<boolean>;
 }
 
 // Bump on any change to what an entry holds or how a name is classified. Every
@@ -86,7 +88,7 @@ export class MetadataCacheService {
 
         if (ageSeconds < entry.softTtl) {
           console.log(`[metadata-cache] HIT ${identifier} (${Date.now() - start}ms, age ${Math.round(ageSeconds)}s)`);
-          return { metadata: entry.metadata, cacheStatus: 'hit', ttlConfig };
+          return { metadata: entry.metadata, cacheStatus: 'hit', ttlConfig, stillCurrent: Promise.resolve(true) };
         }
 
         // Stale — return immediately, revalidate in background
@@ -96,7 +98,7 @@ export class MetadataCacheService {
             console.error(`[metadata-cache] background revalidate failed for ${identifier}:`, err),
           ),
         );
-        return { metadata: entry.metadata, cacheStatus: 'stale', ttlConfig };
+        return { metadata: entry.metadata, cacheStatus: 'stale', ttlConfig, stillCurrent: Promise.resolve(true) };
       }
     } catch (err) {
       console.error(`[metadata-cache] KV read error for ${cacheKey}:`, err);
@@ -112,13 +114,13 @@ export class MetadataCacheService {
     console.log(`[metadata-cache] MISS ${identifier} (${Date.now() - start}ms) → writing to KV`);
 
     // Write back in background
-    executionCtx.waitUntil(
-      writeIfNotPurgedSince(this.generations, identifier, startedAt, () => this.writeKv(cacheKey, metadata, migrationStatus, ttlConfig), () => this.kv.delete(cacheKey)).catch((err) =>
-        console.error(`[metadata-cache] KV write failed for ${cacheKey}:`, err),
-      ),
-    );
+    const stillCurrent = writeIfNotPurgedSince(this.generations, identifier, startedAt, () => this.writeKv(cacheKey, metadata, migrationStatus, ttlConfig), () => this.kv.delete(cacheKey)).catch((err) => {
+      console.error(`[metadata-cache] KV write failed for ${cacheKey}:`, err);
+      return false;
+    });
+    executionCtx.waitUntil(stillCurrent);
 
-    return { metadata, cacheStatus: 'miss', ttlConfig };
+    return { metadata, cacheStatus: 'miss', ttlConfig, stillCurrent };
   }
 
   // Invalidate all metadata cache entries for a domain. Keys are deterministic

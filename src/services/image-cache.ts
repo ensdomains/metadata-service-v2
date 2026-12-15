@@ -28,6 +28,8 @@ export interface ImageCacheResult {
   // measured without the rasterizer because it failed to start. Such a card is
   // not written to KV/R2, and routes must not cache it for long either.
   avatarFailed: boolean;
+  // False when a purge raced this card's write-back, or it failed; routes then skip the edge cache.
+  stillCurrent: Promise<boolean>;
 }
 
 // Compute SHA-256 hex digest of an ArrayBuffer
@@ -120,7 +122,7 @@ export class ImageCacheService {
 
         if (ageSeconds < entry.softTtl) {
           console.log(`[image-cache] L1 HIT ${name} (${Date.now() - start}ms, age ${Math.round(ageSeconds)}s)`);
-          return { svg: entry.svg, contentType: 'image/svg+xml', cacheStatus: 'hit', ttlConfig, avatarFailed: false };
+          return { svg: entry.svg, contentType: 'image/svg+xml', cacheStatus: 'hit', ttlConfig, avatarFailed: false, stillCurrent: Promise.resolve(true) };
         }
 
         // Stale — return immediately, revalidate in background
@@ -130,7 +132,7 @@ export class ImageCacheService {
             console.error(`[image-cache] background revalidate failed for ${name}:`, err),
           ),
         );
-        return { svg: entry.svg, contentType: 'image/svg+xml', cacheStatus: 'stale', ttlConfig, avatarFailed: false };
+        return { svg: entry.svg, contentType: 'image/svg+xml', cacheStatus: 'stale', ttlConfig, avatarFailed: false, stillCurrent: Promise.resolve(true) };
       }
     } catch (err) {
       console.error(`[image-cache] KV read error for ${cacheKey}:`, err);
@@ -145,12 +147,12 @@ export class ImageCacheService {
       if (r2Svg) {
         console.log(`[image-cache] L2 HIT ${name} (${Date.now() - start}ms) → backfilling L1`);
         // Backfill L1 in background
-        executionCtx.waitUntil(
-          writeIfCurrent(this.generations, name, generation, () => this.writeKv(cacheKey, r2Svg, '', params.migrationStatus, ttlConfig), () => this.svgCacheKv.delete(cacheKey)).catch((err) =>
-            console.error(`[image-cache] KV backfill failed for ${cacheKey}:`, err),
-          ),
-        );
-        return { svg: r2Svg, contentType: 'image/svg+xml', cacheStatus: 'stale', ttlConfig, avatarFailed: false };
+        const stillCurrent = writeIfCurrent(this.generations, name, generation, () => this.writeKv(cacheKey, r2Svg, '', params.migrationStatus, ttlConfig), () => this.svgCacheKv.delete(cacheKey)).catch((err) => {
+          console.error(`[image-cache] KV backfill failed for ${cacheKey}:`, err);
+          return false;
+        });
+        executionCtx.waitUntil(stillCurrent);
+        return { svg: r2Svg, contentType: 'image/svg+xml', cacheStatus: 'stale', ttlConfig, avatarFailed: false, stillCurrent };
       }
     } catch (err) {
       console.error(`[image-cache] R2 read error for ${cacheKey}:`, err);
@@ -161,15 +163,16 @@ export class ImageCacheService {
     console.log(`[image-cache] L3 MISS ${name} (${Date.now() - start}ms)${avatarFailed ? ' [degraded card — skipping cache]' : ' → writing back to L1+L2'}`);
 
     // Only cache a card that isn't degraded (see ImageCacheResult.avatarFailed)
+    let stillCurrent = Promise.resolve(true);
     if (!avatarFailed) {
-      executionCtx.waitUntil(
-        writeIfCurrent(this.generations, name, generation, (current) => this.writeBackAll(cacheKey, current, svg, avatarHash, params.migrationStatus, ttlConfig), () => this.svgCacheKv.delete(cacheKey)).catch(
-          (err) => console.error(`[image-cache] write-back failed for ${cacheKey}:`, err),
-        ),
-      );
+      stillCurrent = writeIfCurrent(this.generations, name, generation, (current) => this.writeBackAll(cacheKey, current, svg, avatarHash, params.migrationStatus, ttlConfig), () => this.svgCacheKv.delete(cacheKey)).catch((err) => {
+        console.error(`[image-cache] write-back failed for ${cacheKey}:`, err);
+        return false;
+      });
+      executionCtx.waitUntil(stillCurrent);
     }
 
-    return { svg, contentType: 'image/svg+xml', cacheStatus: 'miss', ttlConfig, avatarFailed };
+    return { svg, contentType: 'image/svg+xml', cacheStatus: 'miss', ttlConfig, avatarFailed, stillCurrent };
   }
 
   // Invalidate all cache entries for a domain name
