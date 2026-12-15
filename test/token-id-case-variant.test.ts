@@ -112,7 +112,13 @@ type Meta = {
 const json = async (res: Response) => (await res.json()) as Meta;
 const expiryOf = (m: Meta) => m.attributes.find((a) => a.trait_type === 'Expiration Date')?.value;
 
-const getDomainByNamehash = vi.fn(async (node: string) => ({ domain: records.get(node.toLowerCase()) ?? null, usedFallback: false }));
+// Nodes only the v1 index holds: the v2 index answers them with a clean miss.
+const v1Only = new Set<string>();
+const indexed = (indexer: IndexerService, node: string) =>
+  (v1Only.has(node) && indexer.apiVersion !== 'v1' ? null : records.get(node) ?? null);
+const getDomainByNamehash = vi.fn(async function (this: IndexerService, node: string) {
+  return { domain: indexed(this, node.toLowerCase()), usedFallback: false };
+});
 // As the indexers do it: a name lookup lowercases the name.
 const getDomain = vi.fn(async (name: string) => ({ domain: records.get(namehashAsGiven(name.toLowerCase())) ?? null, usedFallback: false }));
 // Every registrar token read, for the whole file: a live verdict is cached per
@@ -390,6 +396,36 @@ describe('a v2 registry token whose name is not canonical', () => {
       isRegistry.mockRestore();
       registryName.mockRestore();
       byTokenId.mockRestore();
+    }
+  });
+});
+
+describe('a variant token only the v1 index holds', () => {
+  it.each(routes)('the $route token of Gallery.eth is masked, with its own expiry', async ({ contract, token, idOf }) => {
+    register('gallery.eth', '2045-01-01T00:00:00Z');
+    register('Gallery.eth', '2028-06-01T00:00:00Z');
+    v1Only.add(namehashAsGiven('Gallery.eth'));
+    const versions: string[] = [];
+    getDomainByNamehash.mockImplementation(async function (this: IndexerService, node: string) {
+      versions.push(this.apiVersion);
+      return { domain: indexed(this, node.toLowerCase()), usedFallback: false };
+    });
+    try {
+      const res = await get(`/mainnet/${contract}/${token('Gallery.eth')}`);
+      expect(res.status).toBe(200);
+      const meta = await json(res);
+      expect(meta).toMatchObject({ name: short(idOf('Gallery.eth')), is_normalized: false, url: null });
+      expect(meta.background_image).toBeUndefined();
+      expect(expiryOf(meta)).toBe(Date.parse('2028-06-01T00:00:00Z'));
+      expect(versions).toContain('v1');
+
+      const real = await json(await get(`/mainnet/${contract}/${token('gallery.eth')}`));
+      expect(real).toMatchObject({ name: 'gallery.eth', is_normalized: true });
+      expect(expiryOf(real)).toBe(Date.parse('2045-01-01T00:00:00Z'));
+    } finally {
+      getDomainByNamehash.mockImplementation(async function (this: IndexerService, node: string) {
+        return { domain: indexed(this, node.toLowerCase()), usedFallback: false };
+      });
     }
   });
 });
