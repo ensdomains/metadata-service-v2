@@ -32,6 +32,9 @@ import {
   constructEthNameHash,
   Version,
   tokenIdToHex,
+  namehashAsGiven,
+  asGivenArg,
+  type AsGivenOption,
 } from "../utils/ens";
 import { CONTRACTS } from "./blockchain";
 import { NETWORKS } from "../config/networks";
@@ -41,6 +44,14 @@ export class DomainExpiredError extends Error {
     super(`${name} is expired (expired ${expiryDate.toISOString()})`);
     this.name = 'DomainExpiredError';
   }
+}
+
+/** How a token route asks for a token's metadata. `asGiven` names a token
+ *  whose name is not in canonical form (see AsGivenOption); `imageUrl` is the
+ *  token route's own image URL, which such a token's metadata must point at:
+ *  the name routes canonicalize, so they would draw the registered name. */
+export interface TokenMetadataOptions extends AsGivenOption {
+  imageUrl?: string;
 }
 
 export interface BlockchainEnvironment {
@@ -202,20 +213,21 @@ export class MetadataService {
     identifier: string,
     baseUrl?: string,
     executionCtx?: Pick<ExecutionContext, 'waitUntil'>,
+    opts: TokenMetadataOptions = {},
   ): Promise<MetadataResponse> {
     // Validate identifier as ENS name
     if (!isResolvableEnsName(identifier)) {
       throw new InvalidNameError();
     }
+    const asGiven = !!opts.asGiven;
 
     try {
-      // Use comprehensive fallback service (internally cached)
       const {
         data: domain,
         source,
         usedFallback,
         v2Consulted,
-      } = await this.fallback.getDomainMetadata(identifier);
+      } = await this.lookupDomain(identifier, asGiven);
 
       // Check if domain is expired. A lapsed expiryDate only 410s when the
       // source is actually authoritative for it — a v1-subgraph row's expiry is
@@ -229,7 +241,7 @@ export class MetadataService {
             : Number(expiryRaw) * 1000;
         if (
           expiryMs > 0 && expiryMs < Date.now()
-          && await this.expiredVerdictIsAuthoritative(identifier, source, v2Consulted)
+          && await this.expiredVerdictIsAuthoritative(identifier, source, v2Consulted, asGiven)
         ) {
           throw new DomainExpiredError(identifier, new Date(expiryMs));
         }
@@ -245,6 +257,7 @@ export class MetadataService {
           source,
           v2Consulted,
           registryType,
+          opts,
         );
 
         // Store in D1 if enabled, off the response path: the sync (its D1 reads
@@ -256,7 +269,7 @@ export class MetadataService {
         // the sync still runs, just not registered with the runtime.
         if (source === "indexerV2" && this.sync) {
           const sync = this.sync
-            .syncDomain(identifier, false, domain as IndexerDomain)
+            .syncDomain(identifier, false, domain as IndexerDomain, ...asGivenArg(asGiven))
             .catch((error) =>
               console.warn(`Failed to sync ${identifier} to D1:`, error),
             );
@@ -269,6 +282,7 @@ export class MetadataService {
           network,
           baseUrl,
           registryType,
+          opts,
         );
       }
 
@@ -289,7 +303,7 @@ export class MetadataService {
       // primary index was skipped (circuit breaker open).
       if (this.d1 && !(error instanceof NotFoundError && error.definitive)) {
         try {
-          const d1Record = await this.d1.getDomain(identifier);
+          const d1Record = await this.d1.getDomain(identifier, ...asGivenArg(asGiven));
           if (d1Record) {
             console.warn(
               `Using stale D1 data for ${identifier} due to all other sources failing`,
@@ -301,6 +315,7 @@ export class MetadataService {
               network,
               baseUrl,
               registryType,
+              opts,
             );
             return metadata;
           }
@@ -331,42 +346,46 @@ export class MetadataService {
   //  - Every request runs this gate, so a live verdict read from the chain is
   //    cached in-isolate (expiry-verdict-cache.ts). An expired verdict never is
   //    (a renewal can undo it at any moment), and neither is a fail-open outcome.
-  async checkExpiry(name: string): Promise<void> {
+  //  - A token's own name (asGiven) is checked as given: a case variant
+  //    (OpenSea.eth) is its own registrar token with its own expiry, and its
+  //    verdict is cached under its own namehash.
+  async checkExpiry(name: string, opts?: AsGivenOption): Promise<void> {
+    const asGiven = !!opts?.asGiven;
     // ENS names are case-insensitive but labelhash is not: canonicalize before
     // the suffix check and any hashing, so `DeadName.ETH` gets the same verdict
     // as `deadname.eth` (a raw-case labelhash reads a nonexistent registrar
     // token → expiry 0 → the 410 gate would be silently bypassed).
-    const canonical = canonicalizeName(name);
-    if (!canonical.endsWith('.eth') || canonical.split('.').length !== 2) return;
+    const checked = asGiven ? name : canonicalizeName(name);
+    if (!checked.endsWith('.eth') || checked.split('.').length !== 2) return;
 
-    const verdictKey = expiryVerdictKey(canonical);
+    const verdictKey = asGiven ? namehashAsGiven(checked) : expiryVerdictKey(checked);
     if (this.expiryVerdicts.isLive(verdictKey)) return;
 
     // The fail-open returns below cache nothing; settleExpiry caches a live verdict.
     if (this.blockchain.isV2Configured(this.network)) {
       let v2: { status: number; expiry: bigint } | null;
       try {
-        v2 = await this.blockchain.getV2Registration(this.network, canonical);
+        v2 = await this.blockchain.getV2Registration(this.network, checked, ...asGivenArg(asGiven));
       } catch (error) {
-        console.warn(`[expiry] v2 registration unreadable for ${canonical} — failing open (no 410):`, error);
+        console.warn(`[expiry] v2 registration unreadable for ${checked} — failing open (no 410):`, error);
         return;
       }
       if (v2 && v2.status === 2) {
-        this.settleExpiry(canonical, verdictKey, v2.expiry);
+        this.settleExpiry(checked, verdictKey, v2.expiry);
         return; // live on v2 — ignore any lapsed v1 registration
       }
     }
 
     let expiry: bigint;
     try {
-      const label = canonical.split('.')[0];
+      const label = checked.split('.')[0];
       const hash = labelhash(label);
       expiry = await this.blockchain.getExpiry(this.network, hash);
     } catch (error) {
-      console.warn(`Failed to check expiry for ${canonical}:`, error);
+      console.warn(`Failed to check expiry for ${checked}:`, error);
       return;
     }
-    this.settleExpiry(canonical, verdictKey, expiry);
+    this.settleExpiry(checked, verdictKey, expiry);
   }
 
   // Throws DomainExpiredError (→ 410) if an expiry read from the chain (unix
@@ -404,6 +423,7 @@ export class MetadataService {
     name: string,
     source: 'indexerV2' | 'indexerV1' | 'blockchain' | string,
     v2Consulted: boolean,
+    asGiven = false,
   ): Promise<boolean> {
     // v2-dialect rows carry their own protocol's expiry; the blockchain tier
     // resolves expiry v2-aware. Only the secondary v1 subgraph can be stale.
@@ -413,7 +433,7 @@ export class MetadataService {
     // The v2 index answered and doesn't have this name → not REGISTERED on v2.
     if (v2Consulted) return true;
     try {
-      const v2 = await this.blockchain.getV2Registration(this.network, name);
+      const v2 = await this.blockchain.getV2Registration(this.network, name, ...asGivenArg(asGiven));
       return !(v2 && v2.status === 2); // live on v2 → the v1 expiry is stale
     } catch (error) {
       console.warn(`[expiry] v2 unreadable while corroborating lapsed v1 expiry for ${name} — failing open (no 410):`, error);
@@ -432,14 +452,23 @@ export class MetadataService {
   async resolveStatusForImage(
     network: NetworkName,
     name: string,
-    opts?: { strict?: boolean },
+    opts?: { strict?: boolean } & AsGivenOption,
   ): Promise<MigrationStatus> {
     if (!isResolvableEnsName(name)) {
       throw new InvalidNameError();
     }
+    const asGiven = !!opts?.asGiven;
     // Throws NotFoundError when nothing can resolve the name.
-    const { data, source, v2Consulted } = await this.fallback.getDomainMetadata(name);
-    return this.statusFromSource(source, network, name, data, v2Consulted, opts?.strict);
+    const { data, source, v2Consulted } = await this.lookupDomain(name, asGiven);
+    return this.statusFromSource(source, network, name, data, v2Consulted, opts);
+  }
+
+  // A name's domain record through the fallback tiers: by name, or for a
+  // token's own name (asGiven), by its namehash as given.
+  private lookupDomain(name: string, asGiven: boolean) {
+    return asGiven
+      ? this.fallback.getDomainMetadataByNode(name)
+      : this.fallback.getDomainMetadata(name);
   }
 
   // Resolve contract address + tokenId to ENS name. Recognizes the v1
@@ -616,8 +645,8 @@ export class MetadataService {
    * attribute callers catch and degrade to `unmigrated` explicitly (see below),
    * so an RPC outage is a logged decision rather than a silent coercion.
    */
-  private async classifyOnChain(network: NetworkName, name: string): Promise<MigrationStatus> {
-    const isUnmigrated = await this.blockchain.isUnmigratedName(network, name);
+  private async classifyOnChain(network: NetworkName, name: string, asGiven = false): Promise<MigrationStatus> {
+    const isUnmigrated = await this.blockchain.isUnmigratedName(network, name, ...asGivenArg(asGiven));
     return classifyMigrationStatus({ isUnmigrated, isOnV2: !isUnmigrated });
   }
 
@@ -645,7 +674,7 @@ export class MetadataService {
     name: string,
     data: { isMigrated?: boolean; owner?: { id?: string }; ownerId?: string; protocol?: string; chainMigrationStatus?: string },
     v2Consulted: boolean,
-    strict = false,
+    opts: { strict?: boolean } & AsGivenOption = {},
   ): Promise<MigrationStatus> {
     if (source === 'indexerV2' && this.isV2Indexer) {
       return classifyV2IndexerRecord(data);
@@ -661,9 +690,9 @@ export class MetadataService {
     // on a v1-dialect network (e.g. mainnet today), or a blockchain record
     // missing its precomputed status.
     try {
-      return await this.classifyOnChain(network, name);
+      return await this.classifyOnChain(network, name, !!opts.asGiven);
     } catch (error) {
-      if (strict) {
+      if (opts.strict) {
         throw error instanceof UpstreamError
           ? error
           : new UpstreamError(`on-chain corroboration failed for ${name} on ${network}`, { cause: error });
@@ -996,11 +1025,12 @@ export class MetadataService {
     network: NetworkName,
     registryType: 'registry' | 'namewrapper',
     baseUrl?: string,
+    imageUrl?: string,
   ): { image: string; background?: string } {
     const origin = baseUrl || this.getDefaultBaseUrl();
     const encoded = encodeURIComponent(name);
     return {
-      image: `${origin}/${network}/${registryType}/${encoded}/image`,
+      image: imageUrl ?? `${origin}/${network}/${registryType}/${encoded}/image`,
       // A name that isn't normalized gets no avatar (as v1).
       background: isNormalized(name) ? `${origin}/${network}/avatar/${encoded}` : undefined,
     };
@@ -1016,12 +1046,13 @@ export class MetadataService {
     source: 'indexerV2' | 'indexerV1',
     v2Consulted: boolean,
     registryType: 'registry' | 'namewrapper' = 'registry',
+    opts: TokenMetadataOptions = {},
   ): Promise<MetadataResponse> {
     const v2MigrationStatus = await this.statusFromSource(
-      source, network, domain.name, domain, v2Consulted,
+      source, network, domain.name, domain, v2Consulted, { asGiven: opts.asGiven },
     );
 
-    const urls = this.selfUrls(domain.name, network, registryType, baseUrl);
+    const urls = this.selfUrls(domain.name, network, registryType, baseUrl, opts.imageUrl);
 
     return {
       ...this.shownName(domain.name, registryType),
@@ -1041,6 +1072,7 @@ export class MetadataService {
     network: NetworkName,
     baseUrl?: string,
     registryType: 'registry' | 'namewrapper' = 'registry',
+    opts: TokenMetadataOptions = {},
   ): Promise<MetadataResponse> {
     // On-chain classification travels with the record (v2-aware resolver;
     // `unmigrated` | `migrated`, never `native`).
@@ -1050,7 +1082,7 @@ export class MetadataService {
 
     // Use the request's network for self-URLs — the blockchain fallback record
     // doesn't carry one (nameData.network was undefined → `/undefined/` URLs).
-    const urls = this.selfUrls(nameData.name, network, registryType, baseUrl);
+    const urls = this.selfUrls(nameData.name, network, registryType, baseUrl, opts.imageUrl);
 
     return {
       ...this.shownName(nameData.name, registryType),
@@ -1070,12 +1102,14 @@ export class MetadataService {
     network: NetworkName,
     baseUrl?: string,
     registryType: 'registry' | 'namewrapper' = 'registry',
+    opts: TokenMetadataOptions = {},
   ): Promise<MetadataResponse> {
     // Best-effort migration status from the D1 migration_status table (written by
     // sync + the webhook). D1 is the last-resort tier — absence just omits the
-    // attribute rather than asserting a possibly-wrong `unmigrated`.
+    // attribute rather than asserting a possibly-wrong `unmigrated`. Its rows
+    // are canonical names', never a token's own (asGiven).
     let status: MigrationStatus | undefined;
-    if (this.d1) {
+    if (this.d1 && !opts.asGiven) {
       try {
         const row = await this.d1.getMigrationStatus(record.name);
         if (row && isMigrationStatus(row.status)) status = row.status;
@@ -1084,7 +1118,7 @@ export class MetadataService {
       }
     }
 
-    const urls = this.selfUrls(record.name, network, registryType, baseUrl);
+    const urls = this.selfUrls(record.name, network, registryType, baseUrl, opts.imageUrl);
 
     return {
       ...this.shownName(record.name, registryType),

@@ -9,7 +9,7 @@
 // this boundary. Rows arrive lowercase from the indexer and canonicalized from
 // the webhook, while request names may be mixed-case — without this a `Fox.eth`
 // request never found its own `fox.eth` row.
-import { namehash, labelhash, canonicalizeName } from '../utils/ens';
+import { namehash, namehashAsGiven, labelhash, canonicalizeName, type AsGivenOption } from '../utils/ens';
 import type { IndexerDomain } from './indexer';
 import type { MigrationStatus } from '../types';
 import { SUPPORTED_NETWORKS, type NetworkName } from '../config/networks';
@@ -129,18 +129,28 @@ export class D1Service {
   }
 
   // Domain operations
-  async storeDomain(domain: IndexerDomain, dataSource: 'ensnode' | 'blockchain' = 'ensnode'): Promise<void> {
-    await this.domainStatement(domain, dataSource).run();
+  // A token's own record (asGiven) is its own row, keyed on its namehash as
+  // given, so it never replaces the registered name's row.
+  async storeDomain(
+    domain: IndexerDomain,
+    dataSource: 'ensnode' | 'blockchain' = 'ensnode',
+    opts?: AsGivenOption,
+  ): Promise<void> {
+    await this.domainStatement(domain, dataSource, opts).run();
   }
 
-  private domainStatement(domain: IndexerDomain, dataSource: 'ensnode' | 'blockchain'): D1PreparedStatement {
-    const canonicalName = canonicalizeName(domain.name);
+  private domainStatement(
+    domain: IndexerDomain,
+    dataSource: 'ensnode' | 'blockchain',
+    opts?: AsGivenOption,
+  ): D1PreparedStatement {
+    const name = opts?.asGiven ? domain.name : canonicalizeName(domain.name);
     const record: Omit<D1DomainRecord, 'sync_version'> = {
       network: this.network,
-      id: namehash(canonicalName),
-      name: canonicalName,
-      label_name: domain.labelName || canonicalName.split('.')[0],
-      labelhash: domain.labelhash || labelhash(canonicalName.split('.')[0]),
+      id: opts?.asGiven ? namehashAsGiven(name) : namehash(name),
+      name,
+      label_name: domain.labelName || name.split('.')[0],
+      labelhash: domain.labelhash || labelhash(name.split('.')[0]),
       parent_id: domain.parentId || null,
       owner_id: domain.ownerId || null,
       resolver_id: domain.resolverId || null,
@@ -172,7 +182,8 @@ export class D1Service {
     );
   }
 
-  async getDomain(name: string): Promise<D1DomainRecord | null> {
+  async getDomain(name: string, opts?: AsGivenOption): Promise<D1DomainRecord | null> {
+    if (opts?.asGiven) return this.getDomainById(namehashAsGiven(name));
     const stmt = this.db.prepare('SELECT * FROM domains WHERE network = ?1 AND name = ?2');
     const result = await stmt.bind(this.network, canonicalizeName(name)).first<D1DomainRecord>();
     if (!result || !this.isFresh(result)) return null;
@@ -406,6 +417,15 @@ export class D1Service {
   }
 
   // Cache-like operations for fast lookups
+  // Stale domain rows with their key: a token's own row (asGiven) is keyed on
+  // its namehash as given, which its name alone cannot tell apart from a row
+  // written under a mixed-case spelling before names were canonicalized.
+  async findStaleDomains(maxAge: number): Promise<Array<{ id: string; name: string }>> {
+    const stmt = this.db.prepare('SELECT id, name FROM domains WHERE network = ?1 AND last_updated < ?2');
+    const result = await stmt.bind(this.network, Date.now() - maxAge).all<{ id: string; name: string }>();
+    return result.results || [];
+  }
+
   async findStaleRecords(operation: 'domains' | 'migration' | 'hierarchy', maxAge: number): Promise<string[]> {
     const cutoff = Date.now() - maxAge;
 

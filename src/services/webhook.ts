@@ -281,7 +281,7 @@ export class WebhookService {
       }
 
       // Endpoint-level metadata cache (meta:{version}:{network}:{registryType}:{name}).
-      await this.invalidateMetadataCache(domainName);
+      await this.invalidateMetadataCache(domainName, event.name ?? domainName);
 
       // Image caches (KV SVG + R2 avatar/SVG).
       await this.invalidateImageCaches(domainName);
@@ -299,12 +299,16 @@ export class WebhookService {
   // NEVER list the whole `meta:` namespace here: KV list() returns at most 1000
   // keys per page, so a listing-based purge silently misses entries once the
   // namespace outgrows a page (which production traffic does almost immediately).
-  private async invalidateMetadataCache(domainName: string): Promise<void> {
+  // `asGivenName` is the event's name as sent: when it is not canonical, it is
+  // also a token of its own (OpenSea.eth), whose entries carry its namehash.
+  private async invalidateMetadataCache(domainName: string, asGivenName: string): Promise<void> {
     if (!this.metadataCacheKv) return;
     try {
+      const names: Array<[string, { asGiven: boolean }]> = [[domainName, { asGiven: false }]];
+      if (asGivenName !== domainName) names.push([asGivenName, { asGiven: true }]);
       const keys = SUPPORTED_NETWORKS.flatMap((network) =>
-        (['registry', 'namewrapper'] as const).map(
-          (registryType) => buildMetadataCacheKey(network, registryType, domainName),
+        (['registry', 'namewrapper'] as const).flatMap((registryType) =>
+          names.map(([name, opts]) => buildMetadataCacheKey(network, registryType, name, opts)),
         ),
       );
       await Promise.all(keys.map((k) => this.metadataCacheKv!.delete(k)));
